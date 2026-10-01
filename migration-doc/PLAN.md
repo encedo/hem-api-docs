@@ -9,13 +9,13 @@
 | Milestone | Title | State | Commit |
 |---|---|---|---|
 | M0 | Bookkeeping: plan, decisions, drafts | done | b14abe2 |
-| M1 | Docusaurus skeleton + CI/CD to GitHub Pages | in-progress (local check OK; GitHub check deferred) | adc362c |
+| M1 | Docusaurus skeleton + CI/CD to GitHub Pages | done (GitHub check 2026-10-01) | adc362c |
 | M2 | API tester (Scalar) + remove generated reference (revised) | done | d775f0c (first version ad075c9 superseded) |
 | M3 | Content migration (44 pages) + two instances + dropdown | done | c0c061d |
 | M4 | Update pages from the spec + new pages + checker + agent instructions | done | cedd4a8 |
 | M5 | Visual style | done | b22d5b6 |
 | M6 | Cleanup + maintainer docs | done | 91a1ec7 … ef26799 |
-| M7 | Stabilise + merge to main | draft (finalized) | |
+| M7 | Stabilise + merge to main | in-progress (Claude's step done; user merges) | |
 
 States: `draft` → `in-progress` (finalized, accepted by the user) → `done` (implemented, verified, accepted).
 

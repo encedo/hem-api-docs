@@ -7,9 +7,6 @@ Source of the developer documentation for the Encedo HEM REST API, built with
 - API tester (interactive OpenAPI rendering): <https://encedo.github.io/hem-api-docs/api-tester>
 - Maintenance procedures for the API reference (also for AI agents): [`AGENTS.md`](AGENTS.md)
 
-> **Migration note.** This repository was migrated from GitBook in September 2026. The temporary
-> folder `migration-doc/` documents that migration and is removed once it is complete.
-
 ## Repository layout
 
 | Path | Purpose |
@@ -94,8 +91,8 @@ If port 3000 is not reachable, use an SSH tunnel instead:
 
 ## Deployment
 
-Every push to `main` (and, during the migration, to `docusaurus`) runs
-`.github/workflows/deploy.yml`, which lints the spec, builds the site and publishes it to GitHub Pages.
+Every push to `main` runs `.github/workflows/deploy.yml`, which lints the spec, builds the site and
+publishes it to GitHub Pages.
 Pull requests run `.github/workflows/pr-check.yml` (build only).
 
 ### GitHub configuration (one-time)
@@ -104,11 +101,10 @@ Pull requests run `.github/workflows/pr-check.yml` (build only).
    Without this, the `deploy` job fails with an error such as
    `Error: Failed to create deployment ... Not Found` or `Get Pages site failed`.
 2. **Settings → Environments → `github-pages` → Deployment branches and tags:**
-   GitHub creates this environment automatically and usually allows only `main`.
-   While the migration is deployed from the `docusaurus` branch, add `docusaurus`
-   (or choose "No restriction"). Otherwise the `deploy` job fails with
-   `Branch "docusaurus" is not allowed to deploy to github-pages due to environment protection rules`.
-   Remove the extra branch again once the migration is merged into `main`.
+   GitHub creates this environment automatically and usually allows only `main`, which is what the
+   workflow needs. If a deploy is ever run from another branch, that branch must be added here,
+   otherwise the `deploy` job fails with
+   `Branch "<name>" is not allowed to deploy to github-pages due to environment protection rules`.
 3. **Settings → Actions → General:** Actions must be enabled for the repository.
    The default `GITHUB_TOKEN` permission can stay "Read repository contents"; the workflow
    requests `pages: write` and `id-token: write` itself.

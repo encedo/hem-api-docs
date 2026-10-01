@@ -1,6 +1,6 @@
 # M7 — Stabilise + merge to main
 
-State: draft (finalized 2026-10-01)
+State: in-progress (accepted 2026-10-01)
 
 ## Goal
 Verify the deployment on GitHub (deferred since M1), merge `docusaurus` into `main`, narrow CI to `main`, tidy the repository and GitHub settings, hand over the upstream notes.
@@ -34,4 +34,6 @@ Verify the deployment on GitHub (deferred since M1), merge `docusaurus` into `ma
 - Tag the release?
 
 ## Conclusions & hand-over
-_(filled when done)_
+- Step 1 done by the user on 2026-10-01: Pages enabled, branch deploy green, live site verified.
+- Step 3 done (this commit): `deploy.yml` triggers on `main` only; README migration note removed. Pushes to `docusaurus` no longer deploy; merge to `main` publishes.
+- Remaining (user): step 2 disable GitBook Git Sync; step 4 push + PR `docusaurus → main` + merge (user's choice of strategy); step 5 remove `docusaurus` from the `github-pages` environment rule; step 6 hand over `migration-doc/upstream-spec-notes.md` to the firmware repository, delete `migration-doc/` and the branch.

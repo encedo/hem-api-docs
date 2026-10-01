@@ -2,8 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    # TODO(M7): narrow to [main] once the migration branch is merged.
-    branches: [main, docusaurus]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
