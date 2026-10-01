@@ -16,6 +16,7 @@
 | M5 | Visual style | done | b22d5b6 |
 | M6 | Cleanup + maintainer docs | done | 91a1ec7 … ef26799 |
 | M7 | Stabilise + merge to main | in-progress (Claude's step done; user merges) | |
+| M8 | Branch previews on GitHub Pages (optional) | draft, not scheduled | |
 
 States: `draft` → `in-progress` (finalized, accepted by the user) → `done` (implemented, verified, accepted).
 
