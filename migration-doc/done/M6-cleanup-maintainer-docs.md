@@ -1,6 +1,6 @@
 # M6 — Cleanup + maintainer docs (revised)
 
-State: in-progress (accepted 2026-09-28)
+State: done (implemented 2026-09-28 to 2026-10-01, accepted 2026-10-01, last commit ef26799)
 
 ## Goal
 Remove all GitBook leftovers; finish the root README as the human setup manual (AGENTS.md holds the agent procedures); final verification.
@@ -28,7 +28,7 @@ Remove all GitBook leftovers; finish the root README as the human setup manual (
 - Redirects: resolved 2026-09-28 → **add now** (`@docusaurus/plugin-client-redirects`, every default-variant route also served under the old `/hem-api/` prefix, ready for the custom-domain switch).
 
 ## Conclusions & hand-over
-Implemented 2026-09-28; awaiting the user's README read-through and acceptance.
+Implemented 2026-09-28 to 2026-10-01; accepted by the user on 2026-10-01 (commits 91a1ec7 … ef26799).
 
 - `legacy-gitbook/` removed (the converter `migration-doc/scripts/gitbook2mdx.py` stays until M7 for reference; it cannot be re-run without the legacy sources, which remain in git history).
 - README rewritten as the human setup manual: layout, prerequisites, build/preview on a headless server (incl. `sync:diag`), site structure (variants, API tester notes on the pinned CDN renderer and device CORS/TLS, search, redirects), maintaining the documentation (spec copied from the canonical `encedo_firmware` repo; Procedures A/B in AGENTS.md), deployment and the one-time GitHub configuration, custom-domain switch (two constants, DNS, Pages, GitBook sync), license.
