@@ -225,7 +225,7 @@ characters (the connection is closed); on EPA, a body not sent as `application/j
 - `Ed25519ctx` without `ctx` is refused (400).
 - Status codes cleaned up: an unknown `kid` is 404, a key or algorithm that does not fit is 400 and the key storage
   not being ready is 409.
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries
@@ -416,7 +416,7 @@ The same values as for [signing](#possible-alg-values):
 - ECDSA signatures must be raw `r ‖ s`; DER is no longer accepted (400).
 - New `alg` `ECDSA` (prehashed digest). `Ed25519ctx` without `ctx` is refused (400).
 - An unknown `kid` is 404 and a key or algorithm that does not fit is 400; the key storage not being ready is 409.
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries

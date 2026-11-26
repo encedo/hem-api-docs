@@ -222,7 +222,7 @@ the mode) → key lookup (404 / 409; 404 also for an engine timeout while the ke
 - New field `mode` with HashML-DSA and external μ (`ML-DSA-mu`).
 - An unknown key is answered with 404 and a key that is not an ML-DSA private key with 400 (1.2.2: 406 for both); a
   busy ML-DSA engine and a key storage that is not ready with 409.
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries
@@ -399,7 +399,7 @@ characters (the connection is closed).
 - Imported ML-DSA public keys are accepted (1.2.2: only key pairs generated in the device); new field `mode`.
 - `ctx` may have up to 255 bytes, as in sign (the 1.2.2 reference gave 64).
 - Since 1.3.1 a busy ML-DSA engine (30 s) is answered with 409 (1.3.0: `verified: false`).
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries

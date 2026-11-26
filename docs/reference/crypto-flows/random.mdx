@@ -17,7 +17,7 @@ Without the suffix, [`GET /api/crypto/random`](../api-reference/cryptography-ope
 
 ### RANDOM-1. Random bytes {/* #fig-random-1 */}
 
-Every IV, nonce, seed and random key in this annex comes from a Hash_DRBG seeded the same way; the TRNG output is never used directly.
+The bytes come from a Hash_DRBG seeded from the hardware TRNG. Other operations draw their random values separately (for example the IV of `cipher/encrypt` comes from the device entropy source), so this figure describes this endpoint only.
 
 <AnnexFigure svg={FigRandom1} caption={"Random: n bytes from the Hash_DRBG seeded from the TRNG."} />
 

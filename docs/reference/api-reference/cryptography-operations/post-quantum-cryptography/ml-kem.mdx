@@ -187,7 +187,7 @@ an ML-KEM key) → 406 (encapsulation) → 200.
 - Imported ML-KEM public keys are accepted (1.2.2: only key pairs generated in the device).
 - An unknown key is answered with 404 and a key that is not an ML-KEM key with 400 (1.2.2: 406 for both); a key
   storage that is not ready with 409.
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries
@@ -358,7 +358,7 @@ characters (the connection is closed).
 - A key that is not an ML-KEM private key, or a `ct` of the wrong length, is answered with 400 and an unknown key
   with 404 (1.2.2: 406); a key storage that is not ready with 409.
 - Keys with the `HPKE` flag are refused (400); they are opened with `hpke/open` only.
-- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+- The scope must match `keymgmt:use:<kid>` exactly.
 :::
 
 #### Log entries
