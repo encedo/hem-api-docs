@@ -10,16 +10,16 @@
 <text class="bl" x="240" y="309" text-anchor="middle" transform="rotate(-90 240 309)" dy="-4">TLS</text>
 <rect class="box chip " x="12" y="50" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="67" text-anchor="middle">kid</text>
-<text class="bs" x="115" y="82" text-anchor="middle">32 hex, AES key (KEK)</text>
+<text class="bs" x="115" y="82" text-anchor="middle">32 hex, AES-k key (KEK)</text>
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#unwrap1-pub)"></polyline>
 <rect class="box key" x="265" y="44" width="160" height="60" rx="4"></rect>
 <text class="bt" x="345" y="71" text-anchor="middle">stored key kid</text>
-<text class="bs" x="345" y="86" text-anchor="middle">KEK, AES-128/192/256</text>
+<text class="bs" x="345" y="86" text-anchor="middle">KEK, AES-k (= alg)</text>
 <polyline class="ln sec" points="425,74 470,74" marker-end="url(#unwrap1-sec)"></polyline>
 <text class="al sec" x="447" y="68" text-anchor="middle">KEK</text>
 <rect class="box " x="470" y="44" width="400" height="70" rx="4"></rect>
 <text class="bt" x="670" y="68.5" text-anchor="middle">AES-KW unwrap (RFC 3394)</text>
-<text class="bs" x="670" y="83.5" text-anchor="middle">msg = KW⁻¹(KEK[0..k/8), W)</text>
+<text class="bs" x="670" y="83.5" text-anchor="middle">msg = KW⁻¹(KEK, W)</text>
 <text class="bs" x="670" y="98.5" text-anchor="middle">recovered IV ≠ iv → 406</text>
 <rect class="box chip " x="12" y="140" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="157" text-anchor="middle">alg</text>

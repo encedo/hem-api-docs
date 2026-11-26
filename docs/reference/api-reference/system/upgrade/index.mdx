@@ -1,6 +1,37 @@
 ---
 title: "Upgrade"
+description: "Upload, verify and install new firmware and a new management app over the API, or restart into the bootloader's low level USB mode."
 ---
 
-<DocCardList />
+The upgrade endpoints replace the software of the device. Every upgrade follows the same pattern: **upload** a file
+signed by Encedo, let the device **check** it in the background (poll until 200 or 406), then **install** it. Nothing
+is installed that has not passed the check on the device itself.
 
+| Page | What it covers | Builds |
+|---|---|---|
+| [Firmware](firmware/index.mdx) | `upload_fw`, `check_fw`, `install_fw`: a new firmware image, installed by the bootloader during a restart. | PPA |
+| [Low level USB mode](firmware/low-level-usb-mode.mdx) | `usbmode`: restart into the bootloader's USB serial mode, the last-resort way to load firmware. | PPA, EPA |
+| [Management app](management-app.mdx) | `upload_ui`, `check_ui`, `install_ui`: a new version of the web application served by the device, active without a restart. | PPA |
+
+Rules shared by all upgrade endpoints:
+
+- **Access.** On an initialised device a valid token is required whose scope contains exactly `system:upgrade` or
+  `system:config` (any role; 401 without a token, 403 with another scope, audit-logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`). On a device that is not initialised no token is needed, so a new or wiped device
+  can be upgraded before its initialisation. See the
+  [access matrix](../../../../preliminary/general-information.md#access-matrix).
+- **Plain HTTP.** TLS is not required: the files are signed, and an upgrade must stay possible when the HTTPS
+  server cannot start.
+- **Uploads** are raw request bodies (not multipart, not JSON) with the file name in `Content-Disposition`; every
+  reply to an upload closes the connection. See [Request limits](../../../../preliminary/protocol.md#request-limits).
+- **Busy state.** While `install_fw`, `install_ui` or `usbmode` is in progress, or (PPA) while the disks are being
+  formatted, every `/api/` endpoint except `GET /api/system/status` and `GET /api/system/version` answers 409, with
+  one exception: during an install `check_fw` and `check_ui` keep reporting their state. See
+  [Processing order](../../../../preliminary/protocol.md#processing-order).
+- **Exact paths.** `GET /api/system/upgrade/<name>` matches the name exactly: a trailing `/`, a query string or an
+  unknown name gives 404, after the access check (so a token with the wrong scope gets 403 first) and, on PPA, after
+  the 409 for a disk format in progress.
+- **Restarts.** `install_fw` and `usbmode` restart the device about 2 s after their 200 reply; all tokens become
+  invalid. The management app install does not restart the device.
+
+<DocCardList />

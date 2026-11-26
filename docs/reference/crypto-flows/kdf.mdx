@@ -22,11 +22,11 @@ Key material from one stored secret, returned to the caller: per tenant, per dev
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3 and `SHA1` keys → 400); 32 hex |
-| `alg` | `HKDF` |
-| `salt` | salt, 1..128 B, empty string → 400; absent = HashLen zero bytes |
-| `info` | info, 1..128 B, empty string → 400; absent = empty; `encedo-…` reserved → 400 |
-| `len` | L, 16..128 B |
+| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3, `SHA1` or any other key → 400, after the lookup); 32 hex |
+| `alg` | `HKDF` (required) |
+| `salt` | salt, base64 of 1..128 B, empty string → 400; absent = no salt (HashLen zero bytes, RFC 5869) |
+| `info` | info, base64 of 1..128 B, empty string → 400; absent = empty; a value starting with `encedo-` is reserved → 400 |
+| `len` | L, integer 16..128 (bytes), required |
 
 | Response field | Value |
 |---|---|
@@ -36,17 +36,17 @@ Key material from one stored secret, returned to the caller: per tenant, per dev
 
 ### KDF-2. SP 800-108 counter KDF on a stored HMAC key {/* #fig-kdf-2 */}
 
-The NIST SP 800-108r1 KDF in counter mode with an HMAC PRF: a 32-bit counter before the fixed data and the 32-bit output length in bits after it. The caller builds the fixed data, normally Label ‖ 0x00 ‖ Context. The layout matches PKCS#11 `CKM_SP800_108_COUNTER_KDF` with a 32-bit counter and a 32-bit DKM length.
+The NIST SP 800-108r1 KDF in counter mode with an HMAC PRF: a 32-bit big-endian counter i = 1, 2, … before the fixed data and the 32-bit big-endian output length in bits after it. The caller builds the fixed data, normally Label ‖ 0x00 ‖ Context. The layout matches PKCS#11 `CKM_SP800_108_COUNTER_KDF` with a 32-bit counter and a 32-bit DKM length.
 
 <AnnexFigure svg={FigKdf2} caption={"KDF with SP 800-108 in counter mode: K(i) = HMAC-H(K, [i]32 || info || [L]32), the first len bytes are returned in okm; salt is not allowed."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3 and `SHA1` keys → 400); 32 hex |
-| `alg` | `SP800-108` |
+| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3, `SHA1` or any other key → 400, after the lookup); 32 hex |
+| `alg` | `SP800-108` (required) |
 | `salt` | not allowed → 400 |
-| `info` | fixed input data, 1..128 B, empty string → 400; absent = empty; `encedo-…` reserved → 400 |
-| `len` | output length in bytes, 16..128; L = 8·len bits |
+| `info` | fixed input data, base64 of 1..128 B, empty string → 400; absent = empty; a value starting with `encedo-` is reserved → 400 |
+| `len` | output length in bytes, integer 16..128, required; L = 8·len bits |
 
 | Response field | Value |
 |---|---|

@@ -2,36 +2,94 @@
   {
     "operationId": "postAuthExtInit",
     "match": "page denies Master",
-    "reason": "firmware allows role U only (api_auth.c:874-881); spec x-required-scope lacks 'role M denied' \u2014 upstream spec fix"
+    "reason": "firmware allows role U only (api_auth.c:874-881); spec x-required-scope lacks 'role M denied' — upstream spec fix"
   },
   {
     "operationId": "postAuthExtValidate",
     "match": "page denies Master",
-    "reason": "firmware allows role U only (api_auth.c:1018-1025); spec x-required-scope lacks 'role M denied' \u2014 upstream spec fix"
+    "reason": "firmware allows role U only (api_auth.c:1018-1025); spec x-required-scope lacks 'role M denied' — upstream spec fix"
   },
   {
     "operationId": "postAuthExtMac",
     "match": "page denies Master",
-    "reason": "firmware allows role U only (api_auth.c:1208-1215); spec x-required-scope lacks 'role M denied' \u2014 upstream spec fix"
+    "reason": "firmware allows role U only (api_auth.c:1208-1215); spec x-required-scope lacks 'role M denied' — upstream spec fix"
   },
   {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getStorageUnlock",
+    "match": "page denies Master",
+    "reason": "spec 1.3.1 description says role M is refused (403, audit FAILED_SCOPE_CHECK) and the firmware denies it (api_storage.c); x-required-scope lacks 'role M denied' — upstream spec fix"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getStorageLock",
+    "match": "page denies Master",
+    "reason": "spec 1.3.1 description says role M is refused (403, audit FAILED_SCOPE_CHECK) and the firmware denies it (api_storage.c); x-required-scope lacks 'role M denied' — upstream spec fix"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getStorageUnlockRw",
+    "match": "page denies Master",
+    "reason": "spec 1.3.1 description says role M is refused (403, audit FAILED_SCOPE_CHECK) and the firmware denies it (api_storage.c); x-required-scope lacks 'role M denied' — upstream spec fix"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getStorageUnlockRo",
+    "match": "page denies Master",
+    "reason": "spec 1.3.1 description says role M is refused (403, audit FAILED_SCOPE_CHECK) and the firmware denies it (api_storage.c); x-required-scope lacks 'role M denied' — upstream spec fix"
+  },
+  {
+    "spec": "openapi_1.2.2.yaml",
     "operationId": "storageUnlock",
     "match": "page denies Master",
-    "reason": "firmware intends to deny role M (api_storage.c:44-46, check reads an uninitialised `sub`); spec lacks 'role M denied' \u2014 upstream spec + firmware fix"
+    "reason": "1.2.2: firmware intends to deny role M (api_storage.c:44-46); spec lacks 'role M denied'"
   },
   {
+    "spec": "openapi_1.2.2.yaml",
     "operationId": "storageLock",
     "match": "page denies Master",
-    "reason": "firmware intends to deny role M (api_storage.c:133-134, same uninitialised `sub` bug); spec lacks 'role M denied' \u2014 upstream spec + firmware fix"
+    "reason": "1.2.2: firmware intends to deny role M (api_storage.c:133-134); spec lacks 'role M denied'"
   },
   {
+    "spec": "openapi_1.2.2.yaml",
     "operationId": "storageUnlockRw",
     "match": "page denies Master",
-    "reason": "same handler as /api/storage/unlock (api_get_storage_unlock)"
+    "reason": "1.2.2: firmware intends to deny role M (same handler as /api/storage/unlock); spec lacks 'role M denied'"
   },
   {
+    "spec": "openapi_1.2.2.yaml",
     "operationId": "storageUnlockRo",
     "match": "page denies Master",
-    "reason": "same handler as /api/storage/unlock (api_get_storage_unlock)"
+    "reason": "1.2.2: firmware intends to deny role M (same handler as /api/storage/unlock); spec lacks 'role M denied'"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getSystemConfig",
+    "match": "scope `system:config` on the page is not in x-required-scope",
+    "reason": "the 1.3.1 spec operation has no x-required-scope key; its description (and the firmware) require this scope - upstream spec fix: add x-required-scope"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getSystemConfig",
+    "match": "scope `logger:get` on the page is not in x-required-scope",
+    "reason": "the 1.3.1 spec operation has no x-required-scope key; its description (and the firmware) require this scope - upstream spec fix: add x-required-scope"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getSystemConfig",
+    "match": "scope `auth:ext:pair` on the page is not in x-required-scope",
+    "reason": "the 1.3.1 spec operation has no x-required-scope key; its description (and the firmware) require this scope - upstream spec fix: add x-required-scope"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "postSystemConfig",
+    "match": "scope `system:config` on the page is not in x-required-scope",
+    "reason": "the 1.3.1 spec operation has no x-required-scope key; its description (and the firmware) require this scope - upstream spec fix: add x-required-scope"
+  },
+  {
+    "spec": "openapi_1.3.1.yaml",
+    "operationId": "getSystemSelftest",
+    "match": "scope `system:config` on the page is not in x-required-scope",
+    "reason": "the 1.3.1 spec operation has no x-required-scope key; its description (and the firmware) require this scope - upstream spec fix: add x-required-scope"
   }
 ]

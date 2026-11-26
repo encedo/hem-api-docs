@@ -1,34 +1,101 @@
 ---
 title: "Search a key"
-description: "This key management operation allows searching the repository for a key based on the key 'descr' field."
+description: "Finds the keys whose binary description matches a pattern (prefix, suffix or substring), optionally filtered by key type and usage flags."
 ---
 
 <Roles user master={false} ext />
 
 <Scope main="keymgmt:search" alt={["keymgmt:list", "auth:ext:pair"]} />
 
-If the configuration option `allow_keysearch` is set to `true`, then the search is possible without the `Authorization` header under the condition of having the minimum first 6 bytes of `descr` field provided.
+With a token, one value of the token scope must be exactly `keymgmt:search`, `keymgmt:list` or `auth:ext:pair`; a
+master token (role `M`) is refused even with one of them.
 
-## Search for a key(s)
+No token is needed when **all** of these hold (anonymous prefix search):
 
-<Endpoint method="POST" path="/api/keymgmt/search" operationId="searchKeys" />
+- no `Authorization` header is sent,
+- the pattern is a prefix pattern (leading `^`),
+- the pattern decodes to at least 6 bytes,
+- the device option `allow_keysearch` is on (a required member of `cfg` at
+  [initialisation](../authorization/initialisation.mdx#postAuthInit), changed with
+  [`POST /api/system/config`](../system/configuration.mdx#postSystemConfig)).
 
-Search the keys stored in the repository by pattern.
+An anonymous search never returns public keys (`return_pubkey` is forced off); the filters still apply.
+
+:::info
+HTTPS only, also for the anonymous search (plain HTTP is answered with 418). The device must be initialised.
+Available in both builds (PPA and EPA).
+:::
+
+## Search for keys
+
+<Endpoint method="POST" path="/api/keymgmt/search" operationId="postKeymgmtSearch" />
+
+Lists the key records whose binary description (`descr`) matches a pattern, optionally only those of one key type
+and with given usage flags. The reply is a page of at most 15 records, in storage order, in the same format as
+[List the keys](list-the-keys.mdx#getKeymgmtList). Use it when an application tags its keys with a known
+description, for example a user or device identifier as the first bytes of `descr`: it then finds its keys without
+paging through the whole key storage, and with the anonymous prefix search without a token at all (see
+[SEARCH-2](../../crypto-flows/key-management.mdx#fig-search-2)). Paired authenticator apps are records whose
+description starts with `EXTAID` followed by the pairing id, so `^RVhUQUlE` (base64 of `EXTAID`) finds them.
+
+The pattern is the base64 of the bytes to look for, with an optional marker:
+
+| Pattern | Matches a record whose decoded `descr` |
+|---|---|
+| `^<base64>` | starts with the bytes |
+| `<base64>$` | ends with the bytes |
+| `<base64>` | contains the bytes anywhere |
+
+The decoded pattern must be 1..128 bytes. `^` and `$` together are not supported (400). Records without a
+description, or with a description shorter than the pattern, never match.
 
 #### Headers
 
-| Name                                           | Type   | Description       |
-| ---------------------------------------------- | ------ | ----------------- |
-| Authorization                                  | String | Bearer JWT\_TOKEN |
-| Content-Type<Req /> | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `keymgmt:search`, `keymgmt:list` or `auth:ext:pair`; omit it only for the anonymous prefix search |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                      | Type   | Description                                                |
-| ----------------------------------------- | ------ | ---------------------------------------------------------- |
-| `descr`<Req /> | String | Pattern to search for.                                     |
-| `offset`                                  | Number | Skip `offset` entries.                                     |
-| `limit`                                   | Number | Limit number of return entries, default is 15 if skipped.  |
+| Name | Type | Description |
+|---|---|---|
+| `descr`<Req /> | String | Pattern: strict base64 (standard alphabet, padded) of 1..128 bytes, with an optional leading `^` (prefix) or trailing `$` (suffix); no marker = substring. |
+| `offset` | Integer | Number of **matching** records to skip, 0..65535 (a fraction is truncated). Default 0. |
+| `limit` | Integer | Page size, 0..65535, capped at 15. Default 15. |
+| `type` | String | Only records of exactly this key type, case-sensitive; see [Possible `type` values](#possible-type-values). `GENERIC_DER` is not accepted. |
+| `mode` | String | Only records that carry every flag of this value; see [Possible `mode` values](#possible-mode-values). |
+| `return_pubkey` | Boolean | `true` adds `pubkey` to the asymmetric records with a public part; only with a token and the device policy `pubkey_in_search`, silently ignored otherwise (also when not a boolean). Default `false`. |
+
+`type` and `mode` may be combined; a filter that fits nothing gives an empty page.
+
+#### Request examples
+
+Anonymous prefix search for the paired authenticator apps (`EXTAID`, 6 bytes):
+
+```json
+{ "descr": "^RVhUQUlE" }
+```
+
+Suffix search for ECDH-capable P-256 keys whose description ends with `DNS:my.ence.do`, with public keys:
+
+```json
+{
+  "descr": "RE5TOm15LmVuY2UuZG8=$",
+  "type": "SECP256R1",
+  "mode": "ECDH",
+  "offset": 0,
+  "limit": 15,
+  "return_pubkey": true
+}
+```
+
+#### Paging
+
+`offset` and `listed` count matches; `total` counts every valid record in the key storage, not the matches.
+Continue with `offset += listed` until a page comes back with `listed` 0, or with fewer entries than the page size
+(`limit`, at most 15) while public keys are not requested. With public keys a page ends after 3 ML-KEM / ML-DSA public keys, so a short page
+does not mean the end there.
 
 #### Response status code
 
@@ -38,38 +105,179 @@ Search the keys stored in the repository by pattern.
 ```json
 {
   "offset": 0,
-  "total": 5,
+  "deleted": 0,
+  "invalid": 0,
+  "total": 7,
   "listed": 1,
-  "list": [{
-  	"kid": "4111bc76291bff8d319a056f15bb46f0",
-	"created": 1647802803,
-	"type": "ATT,PKEY,ECDH,CURVE448",
-	"label": "Chris main Transfer key",
-	"descr": "RVRTRlRYNTcyMDc0NzI1MjI1NTE3OWNocmlzQGVuY2Vkby5jb20=",
-	"updated": 1647802803
-  }]
+  "list": [
+    {
+      "kid": "3e1f9a0b7c6d5e4f30211203f4e5d6c7",
+      "created": 1794823000,
+      "updated": 1794823000,
+      "type": "ECDH,CURVE25519",
+      "label": "John's phone",
+      "descr": "RVhUQUlEMDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+    }
+  ]
 }
 ```
 
+A page of the matching records (at most 15). `total` is the number of all valid records in the key storage.
+
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="410" title="Repository not ready" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `offset` or `limit` is present but not a number or outside 0..65535.
+- `mode` is present but not a string, empty, longer than 16 characters, not printable, or not one of the
+  [listed values](#possible-mode-values).
+- `type` is present but not a string or not a known type name (`GENERIC_DER` included).
+- `descr` is missing, not a string or empty; it is not strict base64 after the marker is removed (also `^…$`); it
+  decodes to 0 bytes (`^` or `$` alone) or to more than 128 bytes.
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); on EPA, a non-JSON (file upload) body with a valid file name (EPA has no
+  upload routes).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No `Authorization` header was sent, but the search is not an anonymous one: the pattern is not a `^` prefix
+  pattern, it decodes to fewer than 6 bytes, or `allow_keysearch` is off.
+- A token was sent and it is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries none of `keymgmt:search`, `keymgmt:list`, `auth:ext:pair` (exact match), or it is a master
+  token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- The key storage is not ready, or out of memory.
+- The walk through the key storage stopped at a damaged record, or the key storage is full to its last chunk and
+  the page did not fill up (see [List the keys](list-the-keys.mdx#getKeymgmtList)).
+- The reply could not be built.
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 418 (plain HTTP) → 400 (body: JSON →
+`offset` → `limit` → `mode` → `type` → `descr`) → 401 (token needed but not sent) → 403 (scope / role) → 500 / 200.
+The body is validated before the token.
+
+</details>
+
+#### Possible `type` values
+
+The type name of the record must be exactly this value (case-sensitive). Details of each type are in
+[Possible `type` values](../key-management/create-a-key.mdx#possible-type-values) of Create a key.
+
+| Value | Key |
+|---|---|
+| SECP256R1 | NIST P-256 key pair or public key |
+| SECP384R1 | NIST P-384 key pair or public key |
+| SECP521R1 | NIST P-521 key pair or public key |
+| SECP256K1 | secp256k1 key pair or public key |
+| CURVE25519 | X25519 key pair or public key (also the paired authenticator apps) |
+| CURVE448 | X448 key pair or public key |
+| ED25519 | Ed25519 key pair or public key |
+| ED448 | Ed448 key pair or public key |
+| MLKEM512 | ML-KEM-512 key pair or public key |
+| MLKEM768 | ML-KEM-768 key pair or public key |
+| MLKEM1024 | ML-KEM-1024 key pair or public key |
+| MLDSA44 | ML-DSA-44 key pair or public key |
+| MLDSA65 | ML-DSA-65 key pair or public key |
+| MLDSA87 | ML-DSA-87 key pair or public key |
+| SHA2-256 | HMAC key for SHA2-256 |
+| SHA2-384 | HMAC key for SHA2-384 |
+| SHA2-512 | HMAC key for SHA2-512 |
+| SHA3-256 | HMAC key for SHA3-256 |
+| SHA3-384 | HMAC key for SHA3-384 |
+| SHA3-512 | HMAC key for SHA3-512 |
+| SHA1 | HOTP / TOTP seed |
+| AES128 | AES-128 key |
+| AES192 | AES-192 key |
+| AES256 | AES-256 key (also ChaCha20-Poly1305) |
+
+#### Possible `mode` values
+
+Every flag of the value must be set on the record.
+
+| Value | Matches |
+|---|---|
+| ECDH | Keys with the `ECDH` flag, including `ECDH,ExDSA` and `ECDH_RAW` keys. |
+| ExDSA | Keys with the `ExDSA` flag (signing keys; ML-DSA keys do not carry it). |
+| ECDH,ExDSA | Keys with both `ECDH` and `ExDSA`. |
+| HPKE | HPKE-only key pairs (flag `HPKE`). |
+| ECDH_RAW | Only keys with the `ECDH_RAW` flag (raw ECDH secret allowed without the policy `raw_ecdh_enabled`). |
+| ECDH_RAW,ExDSA | Only keys with both `ECDH_RAW` and `ExDSA`. |
 
 #### Response data for successful operation
 
-This operation returns the same data as the "_List the keys"_ endpoint. Check for details [here](list-the-keys.mdx#response-data-for-successful-operation).
+The same object as [List the keys](list-the-keys.mdx#response-data-for-successful-operation), with these
+differences:
+
+| Name | Type | Description |
+|---|---|---|
+| `offset` | Integer | The requested offset (echo), counted in matches. |
+| `total` | Integer | Valid (not deleted) records in the whole key storage, unreadable ones included; **not** the number of matches. |
+| `listed` | Integer | Number of entries in `list`. |
+| `invalid` | Integer | Records that cannot be read (flash CRC error) met from the start of the key storage until the page was full, also before `offset`, so every page repeats them. They might have been matches; they take no page slot. |
+| `list[].pubkey` | String | Public key, base64 (format per type as in [Possible `type` values](../key-management/create-a-key.mdx#possible-type-values)); only with `return_pubkey: true`, a token and the policy `pubkey_in_search`; never for `GENERIC_DER` records or symmetric keys. |
+
+Records in broken ranges of the key chain found at boot are skipped, as in
+[List the keys](list-the-keys.mdx#getKeymgmtList).
+
+:::note Changed in 1.3
+- The scopes must match exactly (1.2.2: prefix match).
+- New filters `type` and `mode` and the option `return_pubkey` (policy `pubkey_in_search`).
+- Patterns up to 128 decoded bytes (1.2.2: 64, longer was 406; now 400); strict base64 only.
+- New reply field `invalid`; `deleted` now counts the deleted records of the whole key storage.
+- A storage failure is answered with 500 (1.2.2: 410 "Repository not ready").
+- 1.3.1: `mode` values `ECDH_RAW` and `ECDH_RAW,ExDSA`, `mode` up to 16 characters (was 12); records in broken
+  ranges of the key chain are skipped.
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the token subject and `keymgmt:search` |
+
+A search, with or without a token, is not audit-logged; only the scope failure is. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [SEARCH-1. With a token](../../crypto-flows/key-management.mdx#fig-search-1)
+- [SEARCH-2. Without a token](../../crypto-flows/key-management.mdx#fig-search-2)

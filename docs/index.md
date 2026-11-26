@@ -13,7 +13,9 @@ title: "Welcome"
 
 Welcome to Encedo HEM API! Encedo HEM is a commercial version of the Common Criteria certification pending product `Encedo nGINE HSM v1.0`.
 
-The Encedo HEM is a general-purpose, natively Internet-oriented hardware security module (HSM) that provides advanced key management and basic cryptography functions, operating on the keys it manages. The HEM communicates with host systems through its network interface (Ethernet over a USB connection) and supports RESTful HTTP(s) based API.
+The Encedo HEM is a general-purpose, natively Internet-oriented hardware security module (HSM) that provides advanced key management and cryptography functions, classic and post-quantum, operating on the keys it manages. The HEM communicates with host systems through its network interface (Ethernet over a USB connection) and supports a RESTful HTTP(S) based API.
+
+This documentation describes the API of firmware **1.3.1** (`Encedo nGINE FW v1.3.1`). The documentation of firmware 1.2.2 remains available in the version menu.
 
 There are two possible configurations (physical implementation) on the market:
 
@@ -40,11 +42,21 @@ Get general information first before deep diving into API details.
 
 <ContentRef id="preliminary/general-information" />
 
+## What's new in 1.3?
+
+New operations (random bytes, KDF, OTP, X-Wing, HPKE, attestation, storage reclaim), the security hardening of 1.3.1 and what to do when upgrading from 1.2.2:
+
+<ContentRef id="preliminary/whats-new" />
+
 ## Want to deep dive?
 
 Dive a little deeper and start exploring our API reference to get an idea of everything that's possible with the API:
 
 <ContentRef id="reference/api-reference/index" />
+
+See what each cryptographic and key-management operation does inside the device, one figure per variant:
+
+<ContentRef id="reference/crypto-flows/index" />
 
 ## Have you found a bug?
 

@@ -38,12 +38,12 @@
 <text class="al pub" x="607" y="262" text-anchor="end">msg</text>
 <rect class="box chip " x="12" y="303" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="320" text-anchor="middle">sign</text>
-<text class="bs" x="115" y="335" text-anchor="middle">base64 σ, 64 / 114 B</text>
+<text class="bs" x="115" y="335" text-anchor="middle">σ, 64 / 114 B; else false</text>
 <polyline class="ln pub" points="218,323 727,323 727,159" marker-end="url(#ver3-pub)"></polyline>
 <text class="al pub" x="721" y="317" text-anchor="end">σ</text>
 <rect class="box chip " x="12" y="358" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="375" text-anchor="middle">ctx</text>
-<text class="bs" x="115" y="390" text-anchor="middle">base64, 1..255 B, optional</text>
+<text class="bs" x="115" y="390" text-anchor="middle">1..255 B, Ed25519ctx: req.</text>
 <polyline class="ln pub" points="218,378 840,378 840,159" marker-end="url(#ver3-pub)"></polyline>
 <text class="al pub" x="834" y="372" text-anchor="end">ctx</text>
 <polyline class="ln out" points="870,72 920,72" marker-end="url(#ver3-out)"></polyline>

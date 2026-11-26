@@ -39,7 +39,7 @@
 <text class="al pub" x="704" y="254" text-anchor="end">info, 1..128 B, not encedo-…</text>
 <rect class="box chip " x="12" y="295" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="312" text-anchor="middle">len</text>
-<text class="bs" x="115" y="327" text-anchor="middle">number 16..128</text>
+<text class="bs" x="115" y="327" text-anchor="middle">integer 16..128, required</text>
 <polyline class="ln pub" points="218,315 810,315 810,120" marker-end="url(#kdf1-pub)"></polyline>
 <text class="al pub" x="804" y="309" text-anchor="end">L = len, 16..128 B</text>
 <polyline class="ln out" points="870,82 920,82" marker-end="url(#kdf1-out)"></polyline>

@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 662" role="img" aria-label="ATT-6. PoP signature, ML-DSA: the PoP over the prefix, aud, the public key and the nonce is added to the JWT body as pop, then the body is signed by slot 0."><defs><marker id="att6-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att6-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att6-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 662" role="img" aria-label="PoP signature, ML-DSA: the PoP message (prefix, aud, public key, nonce) is signed with hedged pure ML-DSA and added to the JWT body as pop, then the body is signed by slot 0."><defs><marker id="att6-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att6-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att6-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="662" rx="6"></rect>
 <text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
 <rect class="lane" x="250" y="0" width="880" height="662" rx="6"></rect>
@@ -26,7 +26,7 @@
 <text class="bs" x="595" y="215.5" text-anchor="middle">cc_mode, policy, fw_cid, bl_cid</text>
 <polyline class="ln pub" points="720,196 740,196" marker-end="url(#att6-pub)"></polyline>
 <rect class="box " x="470" y="240" width="250" height="52" rx="4"></rect>
-<text class="bt" x="595" y="263" text-anchor="middle">RTC, Hash_DRBG</text>
+<text class="bt" x="595" y="263" text-anchor="middle">RTC, TRNG</text>
 <text class="bs" x="595" y="278" text-anchor="middle">iat = now; jti = UUID v4</text>
 <polyline class="ln pub" points="720,266 740,266" marker-end="url(#att6-pub)"></polyline>
 <rect class="box chip " x="12" y="310" width="206" height="48" rx="4"></rect>

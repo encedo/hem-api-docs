@@ -18,7 +18,7 @@
 <polyline class="ln sec" points="425,74 470,74" marker-end="url(#enc3-sec)"></polyline>
 <text class="al sec" x="447" y="68" text-anchor="middle">K</text>
 <rect class="box " x="265" y="124" width="160" height="52" rx="4"></rect>
-<text class="bt" x="345" y="147" text-anchor="middle">Hash_DRBG</text>
+<text class="bt" x="345" y="147" text-anchor="middle">device RNG</text>
 <text class="bs" x="345" y="162" text-anchor="middle">random nonce, 12 B</text>
 <polyline class="ln pub" points="425,150 470,150" marker-end="url(#enc3-pub)"></polyline>
 <text class="al pub" x="447" y="144" text-anchor="middle">N</text>

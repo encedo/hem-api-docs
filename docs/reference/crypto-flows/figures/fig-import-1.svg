@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 410" role="img" aria-label="Import an ECC public key: the point is fully checked, stored without PKEY and ATT; the KID is returned."><defs><marker id="imp1-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="imp1-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="imp1-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 410" role="img" aria-label="Import an ECC, X25519, X448, Ed25519 or Ed448 public key: exact length, full point check for SECP*, u-check for X25519; stored without PKEY and ATT; the KID is returned."><defs><marker id="imp1-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="imp1-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="imp1-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="410" rx="6"></rect>
 <text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
 <rect class="lane" x="250" y="0" width="640" height="410" rx="6"></rect>
@@ -14,9 +14,9 @@
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#imp1-pub)"></polyline>
 <rect class="box " x="265" y="44" width="160" height="60" rx="4"></rect>
 <text class="bt" x="345" y="56" text-anchor="middle">public key check</text>
-<text class="bs" x="345" y="71" text-anchor="middle">SECP*: x, y &lt; p,</text>
-<text class="bs" x="345" y="86" text-anchor="middle">on C, order n</text>
-<text class="bs" x="345" y="101" text-anchor="middle">X / Ed: exact length</text>
+<text class="bs" x="345" y="71" text-anchor="middle">SECP*: x, y &lt; p, on C,</text>
+<text class="bs" x="345" y="86" text-anchor="middle">order n; X25519 u-check</text>
+<text class="bs" x="345" y="101" text-anchor="middle">all: exact length</text>
 <polyline class="ln pub" points="425,74 470,74" marker-end="url(#imp1-pub)"></polyline>
 <text class="al pub" x="447" y="68" text-anchor="middle">Q</text>
 <rect class="box " x="470" y="44" width="400" height="100" rx="4"></rect>

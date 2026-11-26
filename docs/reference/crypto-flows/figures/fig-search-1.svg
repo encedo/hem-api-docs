@@ -38,7 +38,7 @@
 <text class="al pub" x="607" y="295" text-anchor="end">type</text>
 <rect class="box chip " x="12" y="336" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="353" text-anchor="middle">mode</text>
-<text class="bs" x="115" y="368" text-anchor="middle">ECDH / ExDSA / both / HPKE</text>
+<text class="bs" x="115" y="368" text-anchor="middle">ECDH, ExDSA, HPKE, ECDH_RAW</text>
 <polyline class="ln pub" points="218,356 727,356 727,200" marker-end="url(#srch1-pub)"></polyline>
 <text class="al pub" x="721" y="350" text-anchor="end">flags</text>
 <rect class="box chip " x="12" y="391" width="206" height="40" rx="4"></rect>
@@ -49,7 +49,7 @@
 <polyline class="ln out" points="870,72 920,72" marker-end="url(#srch1-out)"></polyline>
 <rect class="box chip out " x="920" y="50" width="188" height="44" rx="4"></rect>
 <text class="bt" x="1014" y="69" text-anchor="middle">offset, deleted,</text>
-<text class="bs" x="1014" y="84" text-anchor="middle">total, listed</text>
+<text class="bs" x="1014" y="84" text-anchor="middle">invalid, total, listed</text>
 <polyline class="ln out" points="870,128 920,128" marker-end="url(#srch1-out)"></polyline>
 <rect class="box chip out " x="920" y="106" width="188" height="44" rx="4"></rect>
 <text class="bt" x="1014" y="125" text-anchor="middle">list[]</text>

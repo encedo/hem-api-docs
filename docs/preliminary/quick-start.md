@@ -32,24 +32,83 @@ Due to the physical differences between the two possible configurations of the E
 
 As a happy new owner of Encedo PPA, the process of initialising the device is as simple as opening your web browser and following the instructions from the device box - enter encedo.com/start to begin.
 
-If you are a developer and want to integrate Encedo HEM on your own, follow the [API Reference](../reference/api-reference/index.mdx) section of the [Initialization ](../reference/api-reference/authorization/initialisation.mdx)to begin working with the Encedo HEM API.
+If you are a developer and want to integrate Encedo HEM on your own, follow the [API Reference](../reference/api-reference/index.mdx) section of the [Initialisation](../reference/api-reference/authorization/initialisation.mdx) to begin working with the Encedo HEM API. In short:
+
+1. Check the state of the device with [`GET /api/system/status`](../reference/api-reference/system/version-and-status.mdx#getSystemStatus). A fresh device answers with `"inited": false`; `ts` is missing until the real-time clock is set.
+2. Set the clock with a [check-in](general-information.md#what-is-a-check-in-procedure): the initialisation needs it.
+3. Initialise the device with [`GET` and `POST /api/auth/init`](../reference/api-reference/authorization/initialisation.mdx#getAuthInit) (see the [`init` structure](general-information.md#init-structure)). The reply carries a first bearer token.
+4. Log in with [`GET` and `POST /api/auth/token`](../reference/api-reference/authorization/user-authentication.mdx#getAuthToken) to get tokens with the scopes your application needs (see [Users, roles and access scope](general-information.md#users-roles-and-access-scope)).
+
+A fresh device status, read over plain HTTP by IP address before the clock is set (EPA example):
+
+```json
+{
+  "inited": false,
+  "https": false,
+  "hostname": "_unknown_.cloud.ence.do",
+  "ctx": 0,
+  "uptime": 37,
+  "temp": 29,
+  "fls_state": 0,
+  "cc_mode": 0
+}
+```
+
+An initialised PPA with the clock set, read over HTTPS:
+
+```json
+{
+  "ctx": 0,
+  "uptime": 512,
+  "ts": "2026-10-25T10:00:00Z",
+  "time": 1792922400,
+  "storage": ["7811071:rw", "7811071:-"],
+  "temp": 31,
+  "fls_state": 0,
+  "cc_mode": 0
+}
+```
+
+`fls_state` must be 0; any other value is a failure state (see [Troubleshooting](general-information.md#troubleshooting)).
 
 ## Validate configuration version
 
-To validate the current version of the firmware and hardware, query the device API `GET /api/system/version` [endpoint ](../reference/api-reference/system/version-and-status.mdx#get-device-version)to retrieve the version information. The expected values are presented in the two tables below for each configuration.
+To validate the current version of the firmware and hardware, query the device API `GET /api/system/version` [endpoint](../reference/api-reference/system/version-and-status.mdx#getSystemVersion) to retrieve the version information. It needs no token. The expected values are presented in the two tables below for each configuration.
 
 #### Encedo PPA version:
 
 | Object | Value | Version |
 |---|---|---|
 | `hwv` | "PPA rev 2.2" | 2.2 |
-| `blv` | "Encedo Secure Bootloader v2.0.1" | 2.0.1 |
-| `fwv` | "Encedo nGINE FW v1.2.2" | 1.2.2 |
+| `blv` | "Encedo Secure Bootloader v2.0.2" | 2.0.2 |
+| `fwv` | "Encedo nGINE FW v1.3.1" | 1.3.1 |
 
 #### Encedo EPA version:
 
 | Object | Value | Version |
 |---|---|---|
-| `hwv` | "EPA rev 1.0 @_x_"<br /><br />_(‘x’ denotes the TOE index on PCB)_ | 1.0 |
-| `blv` | "Encedo Secure Bootloader v2.0.1" | 2.0.1 |
-| `fwv` | "Encedo nGINE FW v1.2.2" | 1.2.2 |
+| `hwv` | "EPA rev 1.0 @_x_"<br /><br />_(‘x’ denotes the slot of the HEM chip in the EPA module, 0..15)_ | 1.0 |
+| `blv` | "Encedo Secure Bootloader v2.0.2" | 2.0.2 |
+| `fwv` | "Encedo nGINE FW v1.3.1" | 1.3.1 |
+
+The bootloader fields (`blv`, `blk`, `bls`, `blc`) are reported only when the bootloader and the firmware are signed by the same publisher. Release builds also report `fwc` (and `blc`), the content identifier (CID) of the released image, which you can compare with the published release.
+
+Example reply of a PPA release build:
+
+```json
+{
+  "hwv": "PPA rev 2.2",
+  "fwv": "Encedo nGINE FW v1.3.1",
+  "fwk": "un9NTSLCRnLDkS/ixTG5HICVH9wzPncpLnCKk9/ZsHc=",
+  "fws": "XgMKbax7cifkMWC8ZFypcBghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg==",
+  "fwc": "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+  "blv": "Encedo Secure Bootloader v2.0.2",
+  "blk": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "bls": "7c5ee794usph3MBmjgiyW4hFzxC3A8NCv4SQrmmhyHxuJA9RI9TZZnzEZjWwiFkxr2b2lX/gIRmMcmjp8Qa4Dg==",
+  "uis": "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs="
+}
+```
+
+:::warning Devices with an earlier firmware
+Firmware 1.3.1 cannot read a key storage written by an earlier firmware. After upgrading a device that was initialised with an earlier version, wipe it and initialise it again (see [What's new](whats-new.md) and [Troubleshooting](general-information.md#troubleshooting)).
+:::

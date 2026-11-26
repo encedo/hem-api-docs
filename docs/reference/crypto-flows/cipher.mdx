@@ -20,20 +20,20 @@ import FigUnwrap2 from './figures/fig-unwrap-2.svg';
 
 ## Encrypt {/* #annex-encrypt */}
 
-AES-CBC, AES-GCM or ChaCha20-Poly1305 with a stored AES key (ENC-1 to ENC-3) or with a key computed from ECDH (ENC-4). Access: token scope `keymgmt:use:<kid>`, TLS.
+AES-CBC, AES-GCM or ChaCha20-Poly1305 with a stored AES key (ENC-1 to ENC-3) or with a key computed from ECDH (ENC-4). Access: token scope `keymgmt:use:<kid>` (the Master role is refused), TLS.
 
 Endpoint: [`POST /api/crypto/cipher/encrypt`](../api-reference/cryptography-operations/encryption/encryption-decryption.mdx#postCryptoCipherEncrypt)
 
 ### ENC-1. Stored AES key, CBC {/* #fig-encrypt-1 */}
 
-Key mode 0: the stored key itself. The IV always comes from the device DRBG; the caller cannot set it. CBC is not authenticated: prefer [ENC-2](#fig-encrypt-2).
+Key mode 0: the stored key itself. Its size must be the key size of `alg`: `AES128-CBC` needs an `AES128` key, `AES256-CBC` an `AES256` key; a stored key that is smaller **or larger** than `alg` gives 400 (up to 1.3.0 a smaller `alg` used the first bytes of a larger key). The IV always comes from the device RNG; the caller cannot set it. CBC is not authenticated: prefer [ENC-2](#fig-encrypt-2).
 
 <AnnexFigure svg={FigEncrypt1} caption={"Encrypt with a stored AES key in CBC mode: the device draws a 16 B IV, pads the message with PKCS#7 and returns ciphertext and IV."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored AES-128 / 192 / 256 key; k must not exceed its size, a smaller k uses the first k/8 bytes; 32 hex |
-| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`, `AES128-GCM`, `AES192-GCM`, `AES256-GCM`, `CHACHA20-POLY1305`; k = 128 / 192 / 256 bits, ChaCha20: 256; `AES*-ECB` → 400 (off in the build) |
+| `kid` | K: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`: k = 128 / 192 / 256 bits, case-sensitive; missing, `AES*-ECB` or a value not in the enum → 400 |
 | `msg` | plaintext, 1..2048 B; PKCS#7 padding added (1..16 B) |
 | `aad` | not used in CBC, still validated: 1..256 B, empty string → 400 |
 
@@ -44,18 +44,18 @@ Key mode 0: the stored key itself. The IV always comes from the device DRBG; the
 
 **Leaves: C, IV. Stays: K.**
 
-Key modes: no peer = mode 0 (stored key); `ext_kid` = mode 1; `pubkey` = mode 2. In modes 1 / 2 `hkdf_salt` and `hkdf_ctx` are read, in mode 0 they are not used but still validated (1..128 B, empty string → 400).
+Key modes: neither `ext_kid` nor `pubkey` = mode 0 (stored key, ENC-1 to ENC-3); `ext_kid` = mode 1; `pubkey` without `ext_kid` = mode 2 (modes 1 and 2: [ENC-4](#fig-encrypt-4)). In modes 1 / 2 `hkdf_salt` and `hkdf_ctx` are read; in mode 0 they are not used but still validated (1..128 B; empty string, bad base64 or a `hkdf_ctx` starting with `encedo-` → 400).
 
 ### ENC-2. Stored AES key, GCM {/* #fig-encrypt-2 */}
 
-Key mode 0, authenticated encryption. The 96-bit random IV and the 128-bit tag open in any GCM library (WebCrypto, OpenSSL, Vault). A random 96-bit IV limits one key to about 2<sup>32</sup> messages (SP 800-38D §8.3).
+Key mode 0, authenticated encryption; the stored key size must equal k of `alg`, as in [ENC-1](#fig-encrypt-1). The 96-bit random IV and the 128-bit tag open in any GCM library (WebCrypto, OpenSSL, Vault). A random 96-bit IV limits one key to about 2<sup>32</sup> messages (SP 800-38D §8.3).
 
 <AnnexFigure svg={FigEncrypt2} caption={"Encrypt with a stored AES key in GCM mode: the device draws a 12 B IV and returns ciphertext, IV and a 16 B tag over the message and the aad."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored AES-128 / 192 / 256 key; k must not exceed its size, a smaller k uses the first k/8 bytes; 32 hex |
-| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`, `AES128-GCM`, `AES192-GCM`, `AES256-GCM`, `CHACHA20-POLY1305`; k = 128 / 192 / 256 bits, ChaCha20: 256; `AES*-ECB` → 400 (off in the build) |
+| `kid` | K: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128-GCM`, `AES192-GCM`, `AES256-GCM`: k = 128 / 192 / 256 bits, case-sensitive; missing, `AES*-ECB` or a value not in the enum → 400 |
 | `msg` | plaintext, 1..2048 B, no padding |
 | `aad` | additional authenticated data, 1..256 B, empty string → 400; absent = empty |
 
@@ -75,8 +75,8 @@ Key mode 0, authenticated encryption without AES: the 256 bits of a stored `AES2
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored `AES256` key, used as the 256-bit ChaCha20 key; an AES-128 / 192 key → 400; 32 hex |
-| `alg` | `CHACHA20-POLY1305` |
+| `kid` | K: stored `AES256` key, used as the 256-bit ChaCha20 key; an `AES128` / `AES192` key or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `CHACHA20-POLY1305` (RFC 8439, IETF variant) |
 | `msg` | plaintext, 1..2048 B, no padding |
 | `aad` | additional authenticated data, 1..256 B, empty string → 400; absent = empty |
 
@@ -90,17 +90,21 @@ Key mode 0, authenticated encryption without AES: the 256 bits of a stored `AES2
 
 ### ENC-4. Key from ECDH (modes 1 and 2) {/* #fig-encrypt-4 */}
 
-The cipher key is not stored: both sides compute it from ECDH. The peer decrypts with its own private key and the same `alg`, salt and ctx. The firmware label `encedo-encrypt:v1:<alg>:` (e.g. `encedo-encrypt:v1:aes256-gcm:`, `encedo-encrypt:v1:chacha20-poly1305:`) separates this key from every other use of the same Z, and the keys of different algorithms and key sizes from each other: an AES-128 key is not the prefix of the AES-256 key, CBC, GCM and ChaCha20 never share a key.
+The cipher key is not stored: both sides compute it from ECDH and HKDF-SHA512. `kid` is an ECDH private key (P-256, P-384, P-521, secp256k1, X25519, X448, or Ed25519 with the `ECDH` flag, used as X25519); a stored `ext_kid` must carry `ECDH` and the same curve (X25519 and Ed25519 with `ECDH` count as the same curve); the token needs no scope for `ext_kid`. The peer decrypts with its own private key and the same `alg`, salt and ctx. The firmware label `encedo-encrypt:v1:<alg>:` (e.g. `encedo-encrypt:v1:aes256-gcm:`, `encedo-encrypt:v1:chacha20-poly1305:`) separates this key from every other use of the same Z, and the keys of different algorithms and key sizes from each other: an AES-128 key is not the prefix of the AES-256 key, CBC, GCM and ChaCha20 never share a key.
+
+:::note Changed in 1.3
+1.2.2 used the label `encedo-aes` for every algorithm and read the context from `ctx`. Since 1.3.0 the label is `encedo-encrypt:v1:<alg>:` and the context is `hkdf_ctx` (`ctx` is ignored), so a peer that derives the key off the device must use the new label.
+:::
 
 <AnnexFigure svg={FigEncrypt4} caption={"Encrypt with a key from ECDH: K = HKDF-SHA512(Z, salt, encedo-encrypt:v1:<alg>: || ctx, key size of alg), then AES-CBC, AES-GCM or ChaCha20-Poly1305 as in ENC-1 to ENC-3."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); 32 hex |
-| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); `ext_kid` wins; selects key mode 1 (`ext_kid`) or 2 (`pubkey`) |
-| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = 64 zero bytes |
+| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); not an ECDH private key → 400; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); selects key mode 1 (`ext_kid`) or 2 (`pubkey`); both sent: `ext_kid` is used, `pubkey` is still validated; `pubkey` bad base64 or over 70 B, `ext_kid` not 32 hex → 400; peer key of the wrong length or not on the curve, `ext_kid` not found / without `ECDH` / other curve → 406 |
+| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = no salt (HKDF then uses 64 zero bytes, RFC 5869) |
 | `hkdf_ctx` | appended to the firmware label: info = `encedo-encrypt:v1:<alg>:` ‖ ctx; 1..128 B, empty string → 400; absent = the label alone; `encedo-…` → 400 |
-| `alg` | cipher and k; L = k/8 (ChaCha20-Poly1305: 32 B); the lowercase name is part of the label: `aes128-cbc` … `aes256-gcm`, `chacha20-poly1305`, so every algorithm and key size gets its own key from the same Z |
+| `alg` | any value of [ENC-1](#fig-encrypt-1) to [ENC-3](#fig-encrypt-3): cipher and k; L = k/8 (ChaCha20-Poly1305: 32 B); the lowercase name is part of the label: `aes128-cbc` … `aes256-gcm`, `chacha20-poly1305`, so every algorithm and key size gets its own key from the same Z |
 | `msg`, `aad` | as in [ENC-1](#fig-encrypt-1) to [ENC-3](#fig-encrypt-3) |
 
 | Response field | Value |
@@ -111,43 +115,44 @@ The cipher key is not stored: both sides compute it from ECDH. The peer decrypts
 
 ## Decrypt {/* #annex-decrypt */}
 
-AES-CBC, AES-GCM or ChaCha20-Poly1305 decryption with the same key modes as encrypt. Access: token scope `keymgmt:use:<kid>`, TLS.
+AES-CBC, AES-GCM or ChaCha20-Poly1305 decryption with the same key modes as encrypt. Access: token scope `keymgmt:use:<kid>` (the Master role is refused), TLS.
 
 Endpoint: [`POST /api/crypto/cipher/decrypt`](../api-reference/cryptography-operations/encryption/encryption-decryption.mdx#postCryptoCipherDecrypt)
 
 ### DEC-1. Stored AES key, CBC {/* #fig-decrypt-1 */}
 
-Inverse of [ENC-1](#fig-encrypt-1) or any standard AES-CBC with PKCS#7. CBC has no integrity: a changed block that keeps a valid padding decrypts to changed data.
+Inverse of [ENC-1](#fig-encrypt-1) or any standard AES-CBC with PKCS#7; the stored key size must equal k of `alg` (else 400). CBC has no integrity: a changed block that keeps a valid padding decrypts to changed data with 200.
 
 <AnnexFigure svg={FigDecrypt1} caption={"Decrypt AES-CBC with a stored key: the PKCS#7 padding is checked in constant time and removed; bad padding gives 406."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored AES-128 / 192 / 256 key; k must not exceed its size, a smaller k uses the first k/8 bytes; 32 hex |
-| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`, `AES128-GCM`, `AES192-GCM`, `AES256-GCM`, `CHACHA20-POLY1305`; k = 128 / 192 / 256 bits, ChaCha20: 256; `AES*-ECB` → 400 (off in the build) |
-| `msg` | C, a multiple of 16 B, 16..2064 B |
-| `iv` | IV, exactly 16 B |
+| `kid` | K: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`: k = 128 / 192 / 256 bits, case-sensitive; missing, `AES*-ECB` or a value not in the enum → 400 |
+| `msg` | C, a multiple of 16 B, 16..2064 B; another length → 400 (before the key lookup) |
+| `iv` | IV, exactly 16 B, required; another length → 400 (before the key lookup) |
+| `tag`, `aad` | ignored by CBC, but validated when sent: `tag` exactly 16 B, `aad` 1..256 B |
 
 | Response field | Value |
 |---|---|
-| `plaintext` | P, padding removed |
+| `plaintext` | P, padding (1..16 B) removed |
 
 **Leaves: P. Stays: K.**
 
 ### DEC-2. Stored AES key, GCM {/* #fig-decrypt-2 */}
 
-Inverse of [ENC-2](#fig-encrypt-2). A 16 B IV is still accepted for ciphertexts made by firmware before the switch to 12 B.
+Inverse of [ENC-2](#fig-encrypt-2); the stored key size must equal k of `alg` (else 400). A 16 B IV is still accepted for ciphertexts made by firmware before 1.3.
 
 <AnnexFigure svg={FigDecrypt2} caption={"Decrypt AES-GCM with a stored key: the tag over ciphertext and aad is checked first; a mismatch gives 406."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored AES-128 / 192 / 256 key; k must not exceed its size, a smaller k uses the first k/8 bytes; 32 hex |
-| `alg` | `AES128-CBC`, `AES192-CBC`, `AES256-CBC`, `AES128-GCM`, `AES192-GCM`, `AES256-GCM`, `CHACHA20-POLY1305`; k = 128 / 192 / 256 bits, ChaCha20: 256; `AES*-ECB` → 400 (off in the build) |
+| `kid` | K: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128-GCM`, `AES192-GCM`, `AES256-GCM`: k = 128 / 192 / 256 bits, case-sensitive; missing, `AES*-ECB` or a value not in the enum → 400 |
 | `msg` | C, 1..2064 B |
-| `iv` | IV, 12 B (or 16 B, older ciphertexts) |
-| `tag` | T, exactly 16 B, required |
-| `aad` | 1..256 B, must equal the value used to encrypt |
+| `iv` | IV, 12 B (or 16 B, older ciphertexts), required; another length → 400 |
+| `tag` | T, exactly 16 B, required (missing → 400) |
+| `aad` | 1..256 B, must equal the value used to encrypt; absent = empty |
 
 | Response field | Value |
 |---|---|
@@ -157,18 +162,18 @@ Inverse of [ENC-2](#fig-encrypt-2). A 16 B IV is still accepted for ciphertexts 
 
 ### DEC-3. Stored AES-256 key, ChaCha20-Poly1305 {/* #fig-decrypt-3 */}
 
-Inverse of [ENC-3](#fig-encrypt-3) or any RFC 8439 encryption with the same key. The tag is checked before any plaintext is returned.
+Inverse of [ENC-3](#fig-encrypt-3) or any RFC 8439 encryption with the same key. The tag is checked before any plaintext is returned; on a mismatch the output is zeroed.
 
 <AnnexFigure svg={FigDecrypt3} caption={"Decrypt ChaCha20-Poly1305 with a stored AES-256 key: the Poly1305 tag over ciphertext and aad is checked first; a mismatch gives 406."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | K: stored `AES256` key, used as the 256-bit ChaCha20 key; an AES-128 / 192 key → 400; 32 hex |
-| `alg` | `CHACHA20-POLY1305` |
+| `kid` | K: stored `AES256` key, used as the 256-bit ChaCha20 key; an `AES128` / `AES192` key or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `CHACHA20-POLY1305` (RFC 8439, IETF variant) |
 | `msg` | C, 1..2064 B |
-| `iv` | N, the nonce, exactly 12 B |
-| `tag` | T, exactly 16 B, required |
-| `aad` | 1..256 B, must equal the value used to encrypt |
+| `iv` | N, the nonce, exactly 12 B, required; another length → 400 (before the key lookup) |
+| `tag` | T, exactly 16 B, required (missing → 400) |
+| `aad` | 1..256 B, must equal the value used to encrypt; absent = empty |
 
 | Response field | Value |
 |---|---|
@@ -178,15 +183,15 @@ Inverse of [ENC-3](#fig-encrypt-3) or any RFC 8439 encryption with the same key.
 
 ### DEC-4. Key from ECDH (modes 1 and 2) {/* #fig-decrypt-4 */}
 
-The receiving side of [ENC-4](#fig-encrypt-4): with its own private key and the sender public key it computes the same Z, and with the same `alg`, salt and ctx the same K. A different `alg` gives a different label, so a different key: the tag check (GCM, ChaCha20) or the padding check (CBC) fails with 406.
+The receiving side of [ENC-4](#fig-encrypt-4): with its own private key and the sender public key it computes the same Z, and with the same `alg`, salt and ctx the same K. A different `alg`, salt or ctx gives a different key: the tag check (GCM, ChaCha20) fails with 406, and the padding check (CBC) almost always does. A failed load of the own key `kid` is 400 here (406 in encrypt).
 
 <AnnexFigure svg={FigDecrypt4} caption={"Decrypt with a key from ECDH: the same HKDF-SHA512 with encedo-encrypt:v1:<alg>: || ctx as ENC-4, then AES-CBC, AES-GCM or ChaCha20-Poly1305 decrypt as in DEC-1 to DEC-3."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); 32 hex |
-| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); `ext_kid` wins; selects key mode 1 (`ext_kid`) or 2 (`pubkey`) |
-| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = 64 zero bytes |
+| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); not an ECDH private key → 400; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); selects key mode 1 (`ext_kid`) or 2 (`pubkey`); both sent: `ext_kid` is used, `pubkey` is still validated; `pubkey` bad base64 or over 70 B, `ext_kid` not 32 hex → 400; peer key of the wrong length or not on the curve, `ext_kid` not found / without `ECDH` / other curve → 406 |
+| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = no salt (HKDF then uses 64 zero bytes, RFC 5869) |
 | `hkdf_ctx` | appended to the firmware label: info = `encedo-encrypt:v1:<alg>:` ‖ ctx; 1..128 B, empty string → 400; absent = the label alone; `encedo-…` → 400 |
 | `alg` | as in [ENC-4](#fig-encrypt-4), must equal the value used to encrypt |
 | `msg`, `iv`, `tag`, `aad` | as in [DEC-1](#fig-decrypt-1) to [DEC-3](#fig-decrypt-3) |
@@ -199,22 +204,22 @@ The receiving side of [ENC-4](#fig-encrypt-4): with its own private key and the 
 
 ## Wrap {/* #annex-wrap */}
 
-AES Key Wrap (RFC 3394) with a stored KEK (WRAP-1) or a KEK computed from ECDH (WRAP-2). Access: token scope `keymgmt:use:<kid>`, TLS.
+AES Key Wrap (RFC 3394) with a stored KEK (WRAP-1) or a KEK computed from ECDH (WRAP-2). Access: token scope `keymgmt:use:<kid>` (the Master role is refused), TLS.
 
 Endpoint: [`POST /api/crypto/cipher/wrap`](../api-reference/cryptography-operations/encryption/wrap-unwrap.mdx#postCryptoCipherWrap)
 
 ### WRAP-1. Stored KEK {/* #fig-wrap-1 */}
 
-Key mode 0. Wraps key material (or any data that is a multiple of 8 B) for transport or storage outside the HEM; `cipher/unwrap` or any RFC 3394 implementation reverses it.
+Key mode 0 (neither `ext_kid` nor `pubkey`). Wraps key material (or any data that is a multiple of 8 B) for transport or storage outside the HEM; `cipher/unwrap` or any RFC 3394 implementation reverses it. The KEK size of `alg` (default `AES256`) must equal the size of the stored key: wrapping with an `AES128` or `AES192` key needs `alg` sent, and a stored key smaller **or larger** than `alg` gives 400 (up to 1.3.0 a smaller `alg` used the first bytes of a larger key). `hkdf_salt` and `hkdf_ctx` are not used but still validated.
 
 <AnnexFigure svg={FigWrap1} caption={"Wrap with a stored AES key (KEK): AES Key Wrap of RFC 3394 over msg with the given or default IV; the result is 8 B longer."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | KEK: stored AES key; k must not exceed its size; 32 hex |
-| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k |
-| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6` |
-| `msg` | data to wrap, 16..2048 B, a multiple of 8 B |
+| `kid` | KEK: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k; any other value → 400 |
+| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6`; bad base64 or longer than 8 B → 400 before the key lookup (an unknown `kid` then gives 400, not 404), shorter than 8 B → 400 after it |
+| `msg` | data to wrap, 16..2048 B, a multiple of 8 B (else 400, after the key lookup); only 8 B → 406 |
 
 | Response field | Value |
 |---|---|
@@ -224,18 +229,22 @@ Key mode 0. Wraps key material (or any data that is a multiple of 8 B) for trans
 
 ### WRAP-2. KEK from ECDH (modes 1 and 2) {/* #fig-wrap-2 */}
 
-Key transport to a peer: the KEK is computed from ECDH with the firmware label `encedo-wrap:v1:aes<k>:` (DEV-519: the KEK size in the label, e.g. `encedo-wrap:v1:aes256:` - the AES-128 KEK is not the first half of the AES-256 one), so it can never equal an encryption key (`encedo-encrypt:v1:<alg>:`) or a derived key (`encedo-derive:v1:`) from the same Z.
+Key transport to a peer: the KEK is computed from ECDH and HKDF-SHA512 with the firmware label `encedo-wrap:v1:aes<k>:` (the KEK size in bits is part of the label, e.g. `encedo-wrap:v1:aes256:`, so the AES-128 KEK is not the first half of the AES-256 one), so it can never equal an encryption key (`encedo-encrypt:v1:<alg>:`) or a derived key (`encedo-derive:v1:`) from the same Z. `kid` and `ext_kid` follow the same rules as in [ENC-4](#fig-encrypt-4).
+
+:::note Changed in 1.3.1
+1.3.0 used the label `encedo-wrap:v1:` for every KEK size (1.2.2: `encedo-kek`, with the context in `ctx`). Data wrapped in modes 1 / 2 by 1.3.0 does not unwrap on 1.3.1.
+:::
 
 <AnnexFigure svg={FigWrap2} caption={"Wrap with a KEK from ECDH: KEK = HKDF-SHA512(Z, salt, encedo-wrap:v1:aes<k>: || ctx, key size of alg), then AES Key Wrap as in WRAP-1."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); 32 hex |
-| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); `ext_kid` wins; selects key mode 1 (`ext_kid`) or 2 (`pubkey`) |
-| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = 64 zero bytes |
+| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); not an ECDH private key → 400; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); selects key mode 1 (`ext_kid`) or 2 (`pubkey`); both sent: `ext_kid` is used, `pubkey` is still validated; `pubkey` bad base64 or over 70 B, `ext_kid` not 32 hex → 400; peer key of the wrong length or not on the curve, `ext_kid` not found / without `ECDH` / other curve → 406 |
+| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = no salt (HKDF then uses 64 zero bytes, RFC 5869) |
 | `hkdf_ctx` | appended to the firmware label: info = `encedo-wrap:v1:aes<k>:` ‖ ctx; 1..128 B, empty string → 400; absent = the label alone; `encedo-…` → 400 |
-| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k |
-| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6` |
+| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k; any other value → 400 |
+| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6`; bad base64 or longer than 8 B → 400 before the key lookup (an unknown `kid` then gives 400, not 404), shorter than 8 B → 400 after it |
 | `msg` | as in [WRAP-1](#fig-wrap-1) |
 
 | Response field | Value |
@@ -246,22 +255,22 @@ Key transport to a peer: the KEK is computed from ECDH with the firmware label `
 
 ## Unwrap {/* #annex-unwrap */}
 
-AES Key Unwrap (RFC 3394) with the same KEK modes as wrap. Access: token scope `keymgmt:use:<kid>`, TLS.
+AES Key Unwrap (RFC 3394) with the same KEK modes as wrap. Access: token scope `keymgmt:use:<kid>` (the Master role is refused), TLS.
 
 Endpoint: [`POST /api/crypto/cipher/unwrap`](../api-reference/cryptography-operations/encryption/wrap-unwrap.mdx#postCryptoCipherUnwrap)
 
 ### UNWRAP-1. Stored KEK {/* #fig-unwrap-1 */}
 
-Inverse of [WRAP-1](#fig-wrap-1). The integrity check of RFC 3394 rejects a wrong KEK, a wrong IV or changed data.
+Inverse of [WRAP-1](#fig-wrap-1); as there, the KEK size of `alg` (default `AES256`) must equal the stored key size (else 400). The integrity check of RFC 3394 rejects a wrong KEK, a wrong IV or changed data with 406; a failed unwrap wipes its output.
 
 <AnnexFigure svg={FigUnwrap1} caption={"Unwrap with a stored KEK: RFC 3394 unwrap and integrity check against the IV; a mismatch gives 406."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | KEK: stored AES key; 32 hex |
-| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k |
-| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6` |
-| `msg` | W, 24..2064 B, a multiple of 8 B |
+| `kid` | KEK: stored `AES128` / `AES192` / `AES256` key whose size equals k of `alg`; another size or not an AES key → 400 (after the key lookup); 32 hex |
+| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k; any other value → 400 |
+| `iv` | RFC 3394 initial value, exactly 8 B, must equal the IV of the wrap; absent = `A6A6A6A6A6A6A6A6`; bad base64 or longer than 8 B → 400 before the key lookup, shorter than 8 B → 400 after it |
+| `msg` | W, 24..2064 B, a multiple of 8 B (else 400, before the key lookup); shorter than 24 B → 406 |
 
 | Response field | Value |
 |---|---|
@@ -271,22 +280,22 @@ Inverse of [WRAP-1](#fig-wrap-1). The integrity check of RFC 3394 rejects a wron
 
 ### UNWRAP-2. KEK from ECDH (modes 1 and 2) {/* #fig-unwrap-2 */}
 
-The receiving side of [WRAP-2](#fig-wrap-2).
+The receiving side of [WRAP-2](#fig-wrap-2): with its own private key and the sender public key it computes the same Z, and with the same `alg`, salt and ctx the same KEK. Any difference fails the RFC 3394 integrity check with 406.
 
 <AnnexFigure svg={FigUnwrap2} caption={"Unwrap with a KEK from ECDH: the same HKDF-SHA512 with encedo-wrap:v1:aes<k>: || ctx as WRAP-2, then RFC 3394 unwrap as in UNWRAP-1."} />
 
 | Request field | Becomes |
 |---|---|
-| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); 32 hex |
-| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); `ext_kid` wins; selects key mode 1 (`ext_kid`) or 2 (`pubkey`) |
-| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = 64 zero bytes |
+| `kid` | d<sub>A</sub>: stored private ECDH key (mode 1 / 2); not an ECDH private key → 400; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); selects key mode 1 (`ext_kid`) or 2 (`pubkey`); both sent: `ext_kid` is used, `pubkey` is still validated; `pubkey` bad base64 or over 70 B, `ext_kid` not 32 hex → 400; peer key of the wrong length or not on the curve, `ext_kid` not found / without `ECDH` / other curve → 406 |
+| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = no salt (HKDF then uses 64 zero bytes, RFC 5869) |
 | `hkdf_ctx` | appended to the firmware label: info = `encedo-wrap:v1:aes<k>:` ‖ ctx; 1..128 B, empty string → 400; absent = the label alone; `encedo-…` → 400 |
-| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k |
-| `iv` | RFC 3394 initial value, exactly 8 B; absent = `A6A6A6A6A6A6A6A6` |
+| `alg` | `AES128`, `AES192`, `AES256` (default `AES256`): KEK size k; any other value → 400 |
+| `iv` | RFC 3394 initial value, exactly 8 B, must equal the IV of the wrap; absent = `A6A6A6A6A6A6A6A6`; bad base64 or longer than 8 B → 400 before the key lookup, shorter than 8 B → 400 after it |
 | `msg` | as in [UNWRAP-1](#fig-unwrap-1) |
 
 | Response field | Value |
 |---|---|
-| `unwrapped` | the wrapped data |
+| `unwrapped` | the wrapped data, \|W\| − 8 B |
 
 **Leaves: the unwrapped data. Stays: d<sub>A</sub>, Z, KEK.**

@@ -38,7 +38,7 @@
 <text class="al pub" x="607" y="295" text-anchor="end">flags</text>
 <rect class="box chip " x="12" y="336" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="353" text-anchor="middle">descr</text>
-<text class="bs" x="115" y="368" text-anchor="middle">base64, 1..128 B, optional</text>
+<text class="bs" x="115" y="368" text-anchor="middle">base64, ≤ 128 B, optional</text>
 <polyline class="ln pub" points="218,356 727,356 727,200" marker-end="url(#cr3-pub)"></polyline>
 <text class="al pub" x="721" y="350" text-anchor="end">descr</text>
 <rect class="box chip " x="12" y="391" width="206" height="40" rx="4"></rect>

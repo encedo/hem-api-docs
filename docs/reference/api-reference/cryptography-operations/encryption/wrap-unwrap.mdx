@@ -1,40 +1,161 @@
 ---
 title: "Wrap/Unwrap"
-description: "These two endpoint implements the NIST Key Wrapping scheme."
+description: "Wraps and unwraps key material with AES Key Wrap (RFC 3394), using a stored AES key or a key derived from ECDH with a peer as the key encryption key."
 ---
 
 <Roles user master={false} ext />
 
 <Scope main="keymgmt:use:<KID>" />
 
-where `<KID>` is a Key ID as a 32-character hexadecimal string
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent (a `kid` written
+in upper-case hex needs the same spelling in the scope). A master token (role `M`) is refused even with that scope.
+No scope is needed for a peer key given as `ext_kid`.
 
-## Wrap
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and
+EPA). Binary fields are strict base64 (RFC 4648 §4, `+/` alphabet, `=` padding, no whitespace, never base64url),
+see [Encoding](../../../../preliminary/protocol.md#encoding). Unknown JSON fields are ignored; a known optional field
+sent with a wrong JSON type (also `null`) is answered with 400.
+:::
 
-### Wrap a message
+AES Key Wrap (RFC 3394, NIST SP 800-38F "KW") encrypts key material with a key encryption key (KEK) and adds an
+integrity check, so the wrapped key can be stored or sent outside the device and unwrapped only with the same KEK.
+Typical uses:
 
-<Endpoint method="POST" path="/api/crypto/cipher/wrap" operationId="cryptoWrap" />
+- **Envelope encryption:** the application generates data keys (for example with
+  [Random](../random.mdx#getCryptoRandomN)), encrypts its data with them, and keeps them only in wrapped form; the
+  KEK stays in the device, and every unwrap needs a token with `keymgmt:use:<kid>`.
+- **Key transport to a peer** (modes 1/2): the KEK is derived from ECDH with the peer's public key, so only the peer
+  (or the device again) can unwrap; the peer needs no shared secret and can unwrap with any RFC 3394 library.
 
-Wrap plain message using the NIST Key Wrapping scheme.
+The output is standard RFC 3394 and interoperable with other implementations (OpenSSL `id-aes256-wrap`, Python
+`cryptography.hazmat.primitives.keywrap`, Java `AESWrap`). The unwrapped data is returned to the caller; there is no
+way to unwrap a key into the device's key storage.
+
+## Key modes
+
+Both operations work in one of three **key modes**, selected by the optional fields `ext_kid` and `pubkey`:
+
+| Mode | Fields sent | KEK |
+|---|---|---|
+| 0 | neither `ext_kid` nor `pubkey` | the stored AES key `kid` (types `AES128`, `AES192`, `AES256`) |
+| 1 | `ext_kid` | derived with HKDF from the ECDH shared secret of the private key `kid` and the public key stored under `ext_kid` |
+| 2 | `pubkey` (no `ext_kid`) | derived with HKDF from the ECDH shared secret of the private key `kid` and the raw peer public key `pubkey` |
+
+**Mode 0.** `alg` (default `AES256`) must be the size of the stored key, so an `AES128` or `AES192` KEK needs `alg`
+in the request; any other combination is answered with 400. `hkdf_ctx` and `hkdf_salt` are not used, but are still
+validated.
+
+**Modes 1 and 2.** If both `ext_kid` and `pubkey` are sent, `ext_kid` wins (`pubkey` is still validated). `kid` must be
+a private key with the `ECDH` flag (`SECP256R1`, `SECP384R1`, `SECP521R1`, `SECP256K1`, `CURVE25519`, `CURVE448`, or
+`ED25519` with `ECDH`, which is used as X25519); a stored `ext_kid` must carry `ECDH` and be of the same curve (X25519
+and Ed25519 with `ECDH` are interchangeable). The KEK is derived from the shared secret Z with HKDF-SHA512 (RFC 5869):
+
+```text
+KEK = HKDF-SHA512( IKM  = Z,
+                   salt = decoded hkdf_salt  (absent: no salt, i.e. 64 zero bytes),
+                   info = "encedo-wrap:v1:aes<bits>:" || decoded hkdf_ctx  (absent: the label alone),
+                   L    = KEK size of alg: 16 / 24 / 32 bytes )
+```
+
+`<bits>` is `128`, `192` or `256` (the KEK size of `alg`), so each KEK size gets its own key, and a KEK never equals
+an [encryption key](encryption-decryption.mdx#key-modes) or a
+[derived key](../../key-management/derive-a-key.mdx#postKeymgmtDerive) of the same key pair. Z is the x-coordinate of
+the shared point (big-endian) for the NIST curves and secp256k1, and the RFC 7748 output for X25519 / X448, as in
+[ECDH](../ecdh.mdx#postCryptoEcdh). A peer that received a key wrapped by the device in mode 2 for its P-256 public key
+unwraps it like this ([WRAP-2](../../../crypto-flows/cipher.mdx#fig-wrap-2)):
+
+```python
+import base64
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.hashes import SHA512
+from cryptography.hazmat.primitives.keywrap import aes_key_unwrap
+
+b64 = base64.b64decode
+# device_pub: public key of the device key kid (GET /api/keymgmt/get/<kid>), compressed point, 33 bytes
+z = peer_private_key.exchange(ec.ECDH(),
+        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), device_pub))
+kek = HKDF(algorithm=SHA512(), length=32, salt=b64("jtw7eosuManqBeQAWtle+Q=="),      # hkdf_salt
+           info=b"encedo-wrap:v1:aes256:" + b"key-transport").derive(z)             # hkdf_ctx
+key = aes_key_unwrap(kek, b64(reply["wrapped"]))                                     # default IV
+```
+
+:::warning
+`alg`, `iv`, `hkdf_ctx` and `hkdf_salt` must be the same for wrap and unwrap; a different value gives a different KEK
+(or IV), and the unwrap fails its integrity check with 406. The HKDF context field is `hkdf_ctx`: the 1.2.2 name `ctx`
+is now an unknown field and is ignored, so the KEK would be derived without the context. A decoded `hkdf_ctx` starting
+with `encedo-` is reserved for the device's own labels and refused with 400.
+:::
+
+## Wrap a key
+
+<Endpoint method="POST" path="/api/crypto/cipher/wrap" operationId="postCryptoCipherWrap" />
+
+Wraps `msg` with AES Key Wrap and returns the result, 8 bytes longer than `msg`. `msg` is typically a symmetric key
+(16, 24 or 32 bytes) or other secret material whose length is a multiple of 8 bytes, at least 16 bytes. The optional
+`iv` replaces the RFC 3394 default initial value `A6A6A6A6A6A6A6A6`; the unwrap must then send the same `iv`. The
+decoded `msg` is wiped from the device memory after use.
+
+With a stored KEK (mode 0) the flow is [WRAP-1](../../../crypto-flows/cipher.mdx#fig-wrap-1); with a KEK from ECDH
+(modes 1/2) [WRAP-2](../../../crypto-flows/cipher.mdx#fig-wrap-2).
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                    | Type   | Description                                             |
-| --------------------------------------- | ------ | ------------------------------------------------------- |
-| `alg`                                   | String | Algorithm to use (e.g. AES256)                          |
-| `ext_kid`                               | String | External Key ID, 32 chars hex string                    |
-| `kid`<Req /> | String | Key ID, 32 chars hex string                             |
-| `msg`<Req /> | String | Data message to wrap (max. 2048 bytes)                  |
-| `pubkey`                                | String | Base64 encoded external public key                      |
-| `ctx`                                   | String | Additional context data (HKDF argument) (max. 64 bytes) |
-| `iv`                                    | String | Optional IV data                                        |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: the stored AES key used as the KEK. Modes 1/2: a private key with `ECDH`. |
+| `msg`<Req /> | String | Data to wrap, strict base64, 16..2048 bytes decoded, a multiple of 8 bytes. |
+| `alg` | String | KEK size, see [Possible `alg` values](#possible-alg-values); default `AES256`. Mode 0: must equal the size of the stored key. |
+| `iv` | String | Optional RFC 3394 initial value, strict base64 of exactly 8 bytes; absent = `A6A6A6A6A6A6A6A6`. |
+| `ext_kid` | String | Optional, selects mode 1: KID of a stored peer public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: raw peer public key, strict base64, at most 70 bytes decoded. The length must match the curve of `kid`: compressed X9.63 point for `SECP256R1` / `SECP256K1` (33 B), `SECP384R1` (49 B), `SECP521R1` (67 B); 32 B for an X25519 or Ed25519 `kid` (X25519 u-coordinate, little-endian, not an Ed25519 point); 56 B for X448. |
+| `hkdf_ctx` | String | Optional (modes 1/2): strict base64, 1..128 bytes decoded, appended to the HKDF info label `encedo-wrap:v1:aes<bits>:`. Must not start with `encedo-` when decoded. Validated in mode 0 too. |
+| `hkdf_salt` | String | Optional (modes 1/2): HKDF salt, strict base64, 1..128 bytes decoded; absent = no salt. Validated in mode 0 too. |
+
+#### Request examples
+
+Mode 0, a 32-byte key wrapped with a stored `AES256` KEK (default `alg` and IV):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+}
+```
+
+Mode 0, a stored `AES128` KEK (`alg` required) and an own IV:
+
+```json
+{
+  "kid": "8d1e0f6a2b3c4d5e6f708192a3b4c5d6",
+  "alg": "AES128",
+  "iv": "jqlNVK6l6xs=",
+  "msg": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+}
+```
+
+Mode 2, key transport to a peer: ECDH between the stored P-256 key `kid` and the peer's P-256 public key, with salt
+and context:
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "pubkey": "AowM2uECQo6J3Ax92Wm0K923dICprWyqQl7TYfneRSpy",
+  "alg": "AES256",
+  "hkdf_salt": "jtw7eosuManqBeQAWtle+Q==",
+  "hkdf_ctx": "a2V5LXRyYW5zcG9ydA==",
+  "msg": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
+}
+```
 
 #### Response status code
 
@@ -43,76 +164,210 @@ Wrap plain message using the NIST Key Wrapping scheme.
 
 ```json
 {
-  "wrapped": "ot5cd+SCF6w9dxdjtLnnr96yIMJQWVzb"
+  "wrapped": "WH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+w=="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect arguments" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the key lookup:
+
+- The body is not JSON, or it arrived incomplete (the client stopped sending for 5 s, or the body was not complete
+  within 15 s).
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `alg` is present but not a string or not `AES128`, `AES192` or `AES256`.
+- `iv` is present but not a string, not strict base64 or longer than 8 bytes decoded.
+- `ext_kid` is present but not a string or not 32 hex characters.
+- `pubkey` is present but not a string, not strict base64 or longer than 70 bytes decoded (also when `ext_kid`
+  wins).
+- `hkdf_ctx` is present but not a string, not strict base64, empty, longer than 128 bytes decoded, or starts with
+  `encedo-` (also in mode 0).
+- `hkdf_salt` is present but not a string, not strict base64, empty or longer than 128 bytes decoded (also in mode 0).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; a non-JSON (upload) POST with an invalid file
+  name, or on EPA with any file name.
+
+Rejected after the key lookup (an unknown `kid` is reported as 404 first):
+
+- Mode 0: `kid` is not an AES key, or its size is not the KEK size of `alg` (for example an `AES128` key without
+  `alg: "AES128"`).
+- Modes 1/2: `kid` is not a private key with `ECDH`.
+- `iv` is shorter than 8 bytes.
+- `msg` is not a multiple of 8 bytes.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- `kid` is not found. An unknown `ext_kid` is 406, not 404.
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The key wrap failed, for example for a `msg` of only 8 bytes.
+- Modes 1/2: `ext_kid` is not found, has no `ECDH` or is of another curve; `pubkey` has the wrong length for the
+  curve or is not a valid point; the ECDH computation or the HKDF failed.
+- The key material of the record could not be loaded (for example out of memory).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The key storage is not ready, the record of `kid` fails its integrity check, the key storage is damaged before
+  that record, or the device ran out of memory while looking the key up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the output buffer, or inside the operation.
+- The reply could not be built after the wrap (the audit entry `OK` is already written).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
-:::info
-The key type pointed to `ext_kid` or represented by `pubkey` MUST be the same as the `kid` key type. Otherwise, indirect ECDH will fail.
-:::
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `alg` → `ext_kid` → `pubkey` → `hkdf_ctx` → `hkdf_salt` →
+`iv` format, at most 8 bytes) → key lookup / ECDH → 400 (`iv` exactly 8 bytes, `msg` a multiple of 8 bytes) → key
+wrap → 200. A failure from the key lookup or the operation is reported by the state of `kid`: not found 404, key
+storage not ready 409, wrong key type or size, bad `iv` or `msg` length 400, anything else 406.
+
+</details>
 
 #### Possible `alg` values
 
-| Value  | Description               |
-| ------ | ------------------------- |
-| AES128 | Regarding NIST SP 800-38F |
-| AES192 | Regarding NIST SP 800-38F |
-| AES256 | Regarding NIST SP 800-38F |
+| Value | Description |
+|---|---|
+| AES128 | 128-bit KEK (mode 0: an `AES128` key; modes 1/2: 16-byte HKDF output, label `encedo-wrap:v1:aes128:`) |
+| AES192 | 192-bit KEK (mode 0: an `AES192` key; modes 1/2: 24-byte HKDF output, label `encedo-wrap:v1:aes192:`) |
+| AES256 | 256-bit KEK, the default (mode 0: an `AES256` key; modes 1/2: 32-byte HKDF output, label `encedo-wrap:v1:aes256:`) |
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `wrapped` | String | Base64 encoded wrapped data |
+| `wrapped` | String | AES Key Wrap (RFC 3394) output, base64; the length of `msg` + 8 bytes. |
+
+:::note Changed in 1.3
+- The HKDF context field is `hkdf_ctx` (1.2.2: `ctx`, now ignored); `hkdf_salt` is new.
+- The HKDF info label is `encedo-wrap:v1:aes<bits>:` (1.2.2: `encedo-kek`; 1.3.0: `encedo-wrap:v1:` for every size).
+  Material wrapped in modes 1/2 by an earlier firmware does not unwrap on 1.3.1.
+- An unknown `kid` is 404; a key of the wrong type, a bad `iv` length and a `msg` that is not a multiple of 8 bytes
+  are 400 (1.2.2: 406).
+- 1.3.1: in mode 0 the KEK size of `alg` must equal the stored key size (before, a smaller `alg` used the first bytes
+  of a larger key).
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_OK | 200; data: the KID. Written before the reply is built, so a later 500 still leaves the entry |
+| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_FAILED | 400 / 404 / 406 / 409 from the key lookup or the operation; 500 (output buffer, operation) |
+| LOG_TYPE_CRYPTO_WRAP | LOG_RESULT_ERROR | 400 before the key lookup (also before the scope check, then with an empty subject) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
 
-## Unwrap
+401, 418, the device-state 409, the route 404 and the request-level codes are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
 
-### Unwarp a message
+#### Crypto flows
 
-<Endpoint method="POST" path="/api/crypto/cipher/unwrap" operationId="cryptoUnwrap" />
+- [WRAP-1. Stored KEK](../../../crypto-flows/cipher.mdx#fig-wrap-1)
+- [WRAP-2. KEK from ECDH (modes 1 and 2)](../../../crypto-flows/cipher.mdx#fig-wrap-2)
 
-Unwrap the encrypted message using the NIST Key Wrapping scheme.
+## Unwrap a key
+
+<Endpoint method="POST" path="/api/crypto/cipher/unwrap" operationId="postCryptoCipherUnwrap" />
+
+Unwraps data made by [Wrap a key](#postCryptoCipherWrap) or by any RFC 3394 implementation, with the same KEK modes,
+and returns it, 8 bytes shorter than `msg`. Send the same `alg`, `iv` and, in modes 1/2, the same `hkdf_ctx` /
+`hkdf_salt` as the wrap; in modes 1/2 the receiving side uses its own private key as `kid` and the sender's public key
+as `ext_kid` or `pubkey` ([UNWRAP-2](../../../crypto-flows/cipher.mdx#fig-unwrap-2)). The RFC 3394 integrity check
+rejects a wrong KEK, a wrong IV or modified data with 406
+([UNWRAP-1](../../../crypto-flows/cipher.mdx#fig-unwrap-1)); no data is returned then.
+
+:::warning
+The unwrapped key material is returned in the reply. Protect the reply like the key itself, and grant
+`keymgmt:use:<kid>` for a KEK only to clients that may see the keys it protects. The device wipes its reply buffers
+after sending, and the output buffer of a failed unwrap.
+:::
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                    | Type   | Description                                             |
-| --------------------------------------- | ------ | ------------------------------------------------------- |
-| `alg`                                   | String | Algorithm to use (e.g. AES256)                          |
-| `ext_kid`                               | String | External Key ID, 32 chars hex string                    |
-| `iv`                                    | String | Ciphertext IV                                           |
-| `kid`<Req /> | String | Key ID, 32 chars hex string                             |
-| `msg`<Req /> | String | Data message to unwrap (max. 2048 bytes)                |
-| `pubkey`                                | String | Base64 encoded external public key                      |
-| `ctx`                                   | String | Additional context data (HKDF argument) (max. 64 bytes) |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: the stored AES key used as the KEK of the wrap. Modes 1/2: the receiver's private key with `ECDH`. |
+| `msg`<Req /> | String | Wrapped data, strict base64, 24..2064 bytes decoded, a multiple of 8 bytes. |
+| `alg` | String | KEK size of the wrap, see [Possible `alg` values](#possible-alg-values); default `AES256`. Mode 0: must equal the size of the stored key. |
+| `iv` | String | Optional RFC 3394 initial value of the wrap, strict base64 of exactly 8 bytes; absent = `A6A6A6A6A6A6A6A6`. |
+| `ext_kid` | String | Optional, selects mode 1: KID of the sender's stored public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: the sender's raw public key, strict base64, at most 70 bytes decoded; lengths as in [Wrap a key](#postCryptoCipherWrap). |
+| `hkdf_ctx` | String | Optional (modes 1/2): the `hkdf_ctx` of the wrap, strict base64, 1..128 bytes decoded, not starting with `encedo-`. Validated in mode 0 too. |
+| `hkdf_salt` | String | Optional (modes 1/2): the `hkdf_salt` of the wrap, strict base64, 1..128 bytes decoded. Validated in mode 0 too. |
+
+#### Request examples
+
+Mode 0, stored `AES256` KEK, default `alg` and IV (the reply of the first wrap example):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "WH2ix+wRNluApcrvFDleg6jN8hc8YYar0PUaP2SJrtP4HUJnjLHW+w=="
+}
+```
+
+Mode 1, a key wrapped for this device by a peer: `kid` is the receiver's P-256 key, `ext_kid` the sender's imported
+P-256 public key:
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "alg": "AES256",
+  "hkdf_salt": "jtw7eosuManqBeQAWtle+Q==",
+  "hkdf_ctx": "a2V5LXRyYW5zcG9ydA==",
+  "msg": "3CJaFhc8uK40SH1fHswPZnvxnEPX9HGD2ybk718O6P1THqIQUXanxA=="
+}
+```
 
 #### Response status code
 
@@ -121,42 +376,133 @@ Unwrap the encrypted message using the NIST Key Wrapping scheme.
 
 ```json
 {
-  "unwrapped": "SGVsbG9Xb3JsZDAxMjM0NQ=="
+  "unwrapped": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the key lookup:
+
+- The body is not JSON, or it arrived incomplete (the client stopped sending for 5 s, or the body was not complete
+  within 15 s).
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty, longer than 2064 bytes decoded or not a multiple of 8
+  bytes.
+- `alg` is present but not a string or not `AES128`, `AES192` or `AES256`.
+- `iv` is present but not a string, not strict base64 or longer than 8 bytes decoded.
+- `ext_kid`, `pubkey`, `hkdf_ctx` or `hkdf_salt` is present but invalid (as in [Wrap a key](#postCryptoCipherWrap)).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; a non-JSON (upload) POST with an invalid file
+  name, or on EPA with any file name.
+
+Rejected after the key lookup (an unknown `kid` is reported as 404 first):
+
+- Mode 0: `kid` is not an AES key, or its size is not the KEK size of `alg`.
+- Modes 1/2: `kid` is not a private key with `ECDH`.
+- `iv` is shorter than 8 bytes.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- `kid` is not found. An unknown `ext_kid` is 406, not 404.
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The RFC 3394 integrity check failed: wrong KEK, `alg`, `iv` or HKDF parameters, or modified data.
+- `msg` is shorter than 24 bytes.
+- Modes 1/2: `ext_kid` is not found, has no `ECDH` or is of another curve; `pubkey` has the wrong length for the
+  curve or is not a valid point; the ECDH computation or the HKDF failed.
+- The key material of the record could not be loaded (for example out of memory).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The key storage is not ready, the record of `kid` fails its integrity check, the key storage is damaged before
+  that record, or the device ran out of memory while looking the key up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the output buffer, or inside the operation.
+- The reply could not be built after the unwrap (the audit entry `OK` is already written).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
-:::info
-The key type pointed to `ext_kid` or represented by `pubkey` MUST be the same as the `kid` key type. Otherwise, indirect ECDH will fail.
-:::
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `alg` → `ext_kid` → `pubkey` → `hkdf_ctx` → `hkdf_salt` →
+`iv` format, at most 8 bytes → `msg` a multiple of 8 bytes) → key lookup / ECDH → 400 (`iv` exactly 8 bytes) → unwrap
+and integrity check → 200. A failure from the key lookup or the operation is reported by the state of `kid`, as in
+[Wrap a key](#postCryptoCipherWrap).
+
+</details>
 
 #### Possible `alg` values
 
-Check the list [here](wrap-unwrap.mdx#possible-alg-values).
+The values of [Wrap a key](#possible-alg-values).
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `unwrapped` | String | Base64 encoded unwraped data |
+| `unwrapped` | String | The unwrapped data, base64; the length of `msg` − 8 bytes. |
+
+:::note Changed in 1.3
+- HKDF fields and label as in [Wrap a key](#postCryptoCipherWrap): `hkdf_ctx` (was `ctx`), `hkdf_salt`,
+  `encedo-wrap:v1:aes<bits>:`.
+- An unknown `kid` is 404; a key of the wrong type and a bad `iv` length are 400.
+- 1.3.1: in mode 0 the KEK size of `alg` must equal the stored key size; a failed unwrap wipes its output buffer.
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_OK | 200; data: the KID. Written before the reply is built, so a later 500 still leaves the entry |
+| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_FAILED | 400 / 404 / 406 / 409 from the key lookup or the operation (also a failed integrity check); 500 inside the operation |
+| LOG_TYPE_CRYPTO_UNWRAP | LOG_RESULT_ERROR | 400 before the key lookup (also before the scope check, then with an empty subject) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+A 500 for the output buffer, 401, 418, the device-state 409, the route 404 and the request-level codes are not logged.
+See [Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [UNWRAP-1. Stored KEK](../../../crypto-flows/cipher.mdx#fig-unwrap-1)
+- [UNWRAP-2. KEK from ECDH (modes 1 and 2)](../../../crypto-flows/cipher.mdx#fig-unwrap-2)

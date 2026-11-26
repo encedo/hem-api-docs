@@ -1,6 +1,126 @@
 ---
 title: "Key Management"
+description: "Create, import, derive, list, search, read, update and delete the keys held in the device's key storage."
 ---
 
-<DocCardList />
+The device keeps its keys in an encrypted key storage. Each key is one record: the key material (private key, secret
+key or, for imported keys, public key), a KID, a type with usage flags, a label, an optional binary description and
+two timestamps. Private and secret keys never leave the device; the operations below manage the records, and the
+[cryptography operations](../cryptography-operations/hmac.mdx) use them by KID.
 
+## Operations
+
+| Operation | Endpoint | Scope (exact) |
+|---|---|---|
+| [Create a key](create-a-key.mdx#postKeymgmtCreate) | `POST /api/keymgmt/create` | `keymgmt:gen` |
+| [Import a public key](import-a-key.mdx#postKeymgmtImport) | `POST /api/keymgmt/import` | `keymgmt:imp` |
+| [Derive a key](derive-a-key.mdx#postKeymgmtDerive) | `POST /api/keymgmt/derive` | `keymgmt:derive` or `keymgmt:gen` |
+| [Update label / description](update-a-key.mdx#postKeymgmtUpdate) | `POST /api/keymgmt/update` | `keymgmt:upd` |
+| [List the keys](list-the-keys.mdx#getKeymgmtList) | `GET /api/keymgmt/list[/{offset}[/{limit}[/pubkey]]]` | `keymgmt:list` |
+| [Search a key](search-a-key.mdx#postKeymgmtSearch) | `POST /api/keymgmt/search` | `keymgmt:search`, `keymgmt:list` or `auth:ext:pair`; none for a prefix search (`^`, at least 6 bytes) sent without a token while the option `allow_keysearch` is on |
+| [Get a key](get-a-public-key.mdx#getKeymgmtGetKid) | `GET /api/keymgmt/get/{kid}` | `keymgmt:get`, `keymgmt:gen` or `keymgmt:use:<KID>` |
+| [Delete a key](delete-a-key.mdx#deleteKeymgmtDeleteKid) | `DELETE /api/keymgmt/delete/{kid}` | `keymgmt:del` |
+
+Common to all of them:
+
+- **HTTPS only:** plain HTTP is answered with 418.
+- **Token:** a bearer token whose scope contains one of the listed values exactly (see
+  [Users, roles and access scope](../../../preliminary/general-information.md#users-roles-and-access-scope)). A
+  master token (role `M`) is always refused (403); every 403 writes the audit entry `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- **Device state:** 409 while the device is in an FLS (failure) state, is not initialised, or is busy (software
+  install, or on PPA a disk format).
+- **Builds:** all operations exist on PPA and EPA.
+
+## Where keys come from
+
+| Origin | Operation | Key material | Flags |
+|---|---|---|---|
+| Generated in the device | [create](create-a-key.mdx#postKeymgmtCreate) | from the device random number generator | `ATT`, plus `PKEY` for key pairs |
+| Imported | [import](import-a-key.mdx#postKeymgmtImport) | an external **public** key | neither `ATT` nor `PKEY` |
+| Derived in the device | [derive](derive-a-key.mdx#postKeymgmtDerive) | HKDF-SHA512 of an ECDH secret or of a stored HMAC key | `PKEY` for key pairs, never `ATT` |
+
+There is no import of private or symmetric keys and no export of them. The system records (`GENERIC_DER`: TLS key
+and certificate, EPA attestation key and certificate) are made by the device configuration and initialisation, not
+by these operations.
+
+## Record fields
+
+| Field | Description |
+|---|---|
+| `kid` | Key identifier: 16 bytes as 32 hex characters (input either case, output lowercase). The first 16 bytes of the SHA-1 of the public key for asymmetric keys (SECP\*: the compressed point), of the secret itself for symmetric keys. The same key therefore always has the same KID: a second import or derive of it is refused with 409. |
+| `type` | Usage flags and the type name, comma-separated, e.g. `ATT,PKEY,ECDH,ExDSA,SECP256R1`, `ECDH,CURVE25519` (an imported public key), `ATT,AES256`. See [Flags](#flags) and [Key types](#key-types). |
+| `label` | 1..64 printable ASCII characters (0x20..0x7E). Not unique. |
+| `descr` | Optional binary description, base64 in requests and replies, at most 128 bytes decoded. Use it for your own metadata and find keys by it with [search](search-a-key.mdx#postKeymgmtSearch). Descriptions starting with `EXTAID` are reserved for paired authenticator apps and refused by create, import, derive and update. System records use `DNS:<host name>` (TLS key and certificate) and `EPA:ATT@<slot>` (EPA attestation). |
+| `created` | Creation time, unix epoch seconds from the device clock (counts from 0 until the clock is set). |
+| `updated` | Time of the last [update](update-a-key.mdx#postKeymgmtUpdate); equal to `created` until then. |
+
+Requests take binary values as strict base64 (standard alphabet, padded, no line breaks); replies use the same
+format. See [Encoding](../../../preliminary/protocol.md#encoding).
+
+## Flags
+
+| Flag | Meaning |
+|---|---|
+| `ATT` | Generated inside the device from its random number generator (create). Never on imported or derived keys. |
+| `PKEY` | A private key is stored. Never on imported public keys. |
+| `ECDH` | Key agreement allowed (ECDH, and HMAC / cipher / wrap / derive with a peer key). |
+| `ECDH_RAW` | (1.3.1) The raw ECDH shared secret of this key may be returned by [`POST /api/crypto/ecdh`](../cryptography-operations/ecdh.mdx#postCryptoEcdh) without `alg`, also when the device policy `raw_ecdh_enabled` is off. Always together with `ECDH`. Set by `mode` `ECDH_RAW` / `ECDH_RAW,ExDSA` on create or derive; not available on import. |
+| `ExDSA` | ECDSA / EdDSA signing allowed (Edwards keys always have it). ML-DSA keys carry `PQC` instead. |
+| `CERT` | A certificate record (system records only). |
+| `PQC` | A post-quantum key (ML-KEM, ML-DSA). |
+| `HPKE` | An HPKE-only key pair (`mode` `HPKE`): no `ECDH` / `ExDSA`, refused by every raw key-agreement and decapsulation path; only [`POST /api/crypto/hpke/open`](../cryptography-operations/hpke.mdx#postCryptoHpkeOpen) and the attestation proof of possession use it. |
+
+Symmetric keys only ever carry `ATT` (or no flag when derived). The flags are fixed when the key is made; update
+cannot change them.
+
+## Key types
+
+The values of `type` in requests are described in full, with the flags that `mode` produces, under
+[Possible `type` values](create-a-key.mdx#possible-type-values) and
+[Possible `mode` values](create-a-key.mdx#possible-mode-values). Overview:
+
+| Type name | Key | Create | Import | Derive target | `pubkey` (base64 of) |
+|---|---|---|---|---|---|
+| `SECP256R1`, `SECP384R1`, `SECP521R1`, `SECP256K1` | NIST P-256 / P-384 / P-521, secp256k1 | yes | yes | yes | compressed SEC 1 point, 33 / 49 / 67 / 33 B |
+| `CURVE25519` | X25519 | yes | yes | yes | 32 B, little-endian |
+| `CURVE448` | X448 | yes | yes | yes | 56 B, little-endian |
+| `ED25519` | Ed25519 (also ECDH as X25519 with `mode` `ECDH`) | yes | yes | yes | 32 B |
+| `ED448` | Ed448 | yes | yes | yes | 57 B |
+| `MLKEM512`, `MLKEM768`, `MLKEM1024` | ML-KEM (FIPS 203) | yes | yes | no | encoded public key, 800 / 1184 / 1568 B |
+| `MLDSA44`, `MLDSA65`, `MLDSA87` | ML-DSA (FIPS 204) | yes | yes | no | raw public key, 1312 / 1952 / 2592 B |
+| `SHA2-256`, `SHA2-384`, `SHA2-512`, `SHA3-256`, `SHA3-384`, `SHA3-512` | HMAC key | yes | no | yes | none |
+| `SHA1` | HOTP / TOTP seed, 20 B ([`hmac/otp`](../cryptography-operations/otp.mdx#postCryptoHmacOtp) only) | yes | no | yes | none |
+| `AES128`, `AES192`, `AES256` | AES key (`AES256` also for ChaCha20-Poly1305) | yes | no | yes | none |
+| `GENERIC_DER` | System record: TLS key / certificate, EPA attestation key / certificate | no | no | no | `get` only |
+
+X-Wing (ML-KEM-768 + X25519) and HPKE are operations on stored `MLKEM768`, `CURVE25519`, NIST and X448 keys, not key
+types of their own.
+
+## Key storage
+
+- New records are appended at the end; listings are in storage order (oldest first). An update, a TLS certificate
+  renewal and a TLS re-import write a new record at the end and remove the old one, so that record moves to the end
+  of the list.
+- Deleted records leave holes that are not reused until a
+  [storage reclaim](../system/storage-reclaim.mdx#getSystemDefragStart).
+- User keys cannot use the last 8128 bytes, which are kept for system records. When the rest is full, create,
+  import, derive and update answer 409.
+- A record that fails its integrity check is flagged by the [self-test](../system/self-test.mdx#getSystemSelftest)
+  and counted as `invalid` in listings; get, update and delete of it answer 406.
+
+## Audit log
+
+| Operation | Event | Data of a successful entry |
+|---|---|---|
+| create | `LOG_TYPE_KEY_GENERATION` | KID, key storage counters |
+| import | `LOG_TYPE_KEY_IMPORT` | KID, key storage counters |
+| derive | `LOG_TYPE_KEY_DERIVE` | new KID, parent KID, key storage counters |
+| update | `LOG_TYPE_KEY_ATTRIBUTES_CHANGED` | KID, key storage counters |
+| delete | `LOG_TYPE_KEY_DELETE` | KID, key storage counters |
+
+Results: `LOG_RESULT_OK` (200), `LOG_RESULT_FAILED` (refused by the key storage: 404 / 406 / 409; for import also
+the key checks), `LOG_RESULT_ERROR` (bad input, 400). The key storage counters (1.3.1) are the live records and the
+used 32-byte chunks after the operation, uint32 little-endian each. List, search and get are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+<DocCardList />

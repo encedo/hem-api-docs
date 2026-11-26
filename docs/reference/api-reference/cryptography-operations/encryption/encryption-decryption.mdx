@@ -1,130 +1,411 @@
 ---
 title: "Encryption/Decryption"
-description: "These two endpoint implements the encryption and decryption of short data message using the AES scheme."
+description: "Encrypts and decrypts short messages with AES-CBC, AES-GCM or ChaCha20-Poly1305, keyed with a stored AES key or with a key derived from ECDH with a peer."
 ---
 
 <Roles user master={false} ext />
 
 <Scope main="keymgmt:use:<KID>" />
 
-where `<KID>` is a Key ID as a 32-character hexadecimal string
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent (a `kid` written
+in upper-case hex needs the same spelling in the scope). A master token (role `M`) is refused even with that scope.
+No scope is needed for a peer key given as `ext_kid`.
 
-## Encrypt
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and
+EPA). Binary fields are strict base64 (RFC 4648 §4, `+/` alphabet, `=` padding, no whitespace, never base64url),
+see [Encoding](../../../../preliminary/protocol.md#encoding). Unknown JSON fields are ignored; a known optional field
+sent with a wrong JSON type (also `null`) is answered with 400.
+:::
 
-### Encrypt a message
+The two operations encrypt and decrypt a message of up to 2048 bytes inside the device. The key never leaves the
+device. The output is standard: a ciphertext made here opens in any AES-GCM, AES-CBC (PKCS#7) or RFC 8439
+ChaCha20-Poly1305 implementation with the same key, and the other way round.
 
-<Endpoint method="POST" path="/api/crypto/cipher/encrypt" operationId="cryptoEncrypt" />
+**Choosing the algorithm.** Use `AES256-GCM` or `CHACHA20-POLY1305`: both are authenticated, so a modified ciphertext,
+IV, tag or `aad` is rejected on decryption. AES-CBC is offered for compatibility only. It has no integrity
+protection: a modified ciphertext that still has a valid padding decrypts to modified data without an error.
 
-Encrypt a short data message and return the ciphertext.
+**IV / nonce.** The device always draws the IV from its random number generator and returns it; the client cannot
+supply one, so an IV is never reused by mistake. CBC uses 16 bytes, GCM and ChaCha20-Poly1305 12 bytes (96 bits).
+With random 96-bit IVs, one key should not encrypt more than about 2<sup>32</sup> messages (NIST SP 800-38D §8.3; the
+same bound applies to ChaCha20-Poly1305).
+
+## Key modes
+
+Both operations work in one of three **key modes**, selected by the optional fields `ext_kid` and `pubkey`:
+
+| Mode | Fields sent | Cipher key |
+|---|---|---|
+| 0 | neither `ext_kid` nor `pubkey` | the stored AES key `kid` (types `AES128`, `AES192`, `AES256`) |
+| 1 | `ext_kid` | derived with HKDF from the ECDH shared secret of the private key `kid` and the public key stored under `ext_kid` |
+| 2 | `pubkey` (no `ext_kid`) | derived with HKDF from the ECDH shared secret of the private key `kid` and the raw peer public key `pubkey` |
+
+**Mode 0.** The key size of `alg` must be the size of the stored key: `AES128-*` needs an `AES128` key, `AES192-*` an
+`AES192` key, `AES256-*` and `CHACHA20-POLY1305` an `AES256` key (its 256 bits are the ChaCha20 key). Any other
+combination is answered with 400. `hkdf_ctx` and `hkdf_salt` are not used, but are still validated.
+
+**Modes 1 and 2** encrypt for (or decrypt from) a peer without a pre-shared key. If both `ext_kid` and `pubkey` are
+sent, `ext_kid` wins (`pubkey` is still validated). `kid` must be a private key with the `ECDH` flag (`SECP256R1`,
+`SECP384R1`, `SECP521R1`, `SECP256K1`, `CURVE25519`, `CURVE448`, or `ED25519` with `ECDH`, which is used as X25519); a
+stored `ext_kid` must carry `ECDH` and be of the same curve (X25519 and Ed25519 with `ECDH` are interchangeable). The
+cipher key K is derived from the shared secret Z with HKDF-SHA512 (RFC 5869):
+
+```text
+K = HKDF-SHA512( IKM  = Z,
+                 salt = decoded hkdf_salt  (absent: no salt, i.e. 64 zero bytes),
+                 info = "encedo-encrypt:v1:<alg>:" || decoded hkdf_ctx  (absent: the label alone),
+                 L    = key size of alg: 16 / 24 / 32 bytes, 32 for ChaCha20-Poly1305 )
+```
+
+`<alg>` is the lower-case algorithm name: `aes128-cbc`, `aes192-cbc`, `aes256-cbc`, `aes128-gcm`, `aes192-gcm`,
+`aes256-gcm` or `chacha20-poly1305`. Every algorithm and key size therefore gets its own key from the same Z, and these
+keys never equal a key wrapping key ([Wrap/Unwrap](wrap-unwrap.mdx)) or a [derived key](../../key-management/derive-a-key.mdx#postKeymgmtDerive)
+of the same key pair. Z is the x-coordinate of the shared point (big-endian) for the NIST curves and secp256k1, and the
+RFC 7748 output for X25519 / X448, as in [ECDH](../ecdh.mdx#postCryptoEcdh). The peer, holding the other private key,
+computes the same K with any standard library, for example to decrypt a ChaCha20-Poly1305 message the device encrypted
+in mode 2 for the X25519 public key of Bob ([ENC-4](../../../crypto-flows/cipher.mdx#fig-encrypt-4)):
+
+```python
+import base64
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PublicKey
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from cryptography.hazmat.primitives.hashes import SHA512
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+
+b64 = base64.b64decode
+# device_pub: public key of the device key kid (GET /api/keymgmt/get/<kid>), 32 bytes
+z = bob_private_key.exchange(X25519PublicKey.from_public_bytes(device_pub))
+key = HKDF(algorithm=SHA512(), length=32, salt=None,
+           info=b"encedo-encrypt:v1:chacha20-poly1305:" + b"tenant-1").derive(z)   # hkdf_ctx = "tenant-1"
+plaintext = ChaCha20Poly1305(key).decrypt(b64(reply["iv"]),
+                                          b64(reply["ciphertext"]) + b64(reply["tag"]), None)  # aad: None
+```
+
+:::warning
+`hkdf_ctx`, `hkdf_salt` and `alg` must be the same for encryption and decryption; a different value gives a different
+key. GCM and ChaCha20-Poly1305 then fail the tag check with 406; CBC almost always fails the padding check with 406,
+but can also return 200 with wrong data. The HKDF context field is `hkdf_ctx`: the 1.2.2 name `ctx` is now an unknown field
+and is ignored, so a key would be derived without the context. A decoded `hkdf_ctx` starting with `encedo-` is reserved
+for the device's own labels and refused with 400.
+:::
+
+## Encrypt a message
+
+<Endpoint method="POST" path="/api/crypto/cipher/encrypt" operationId="postCryptoCipherEncrypt" />
+
+Encrypts `msg` and returns the ciphertext, the IV generated by the device and, for GCM and ChaCha20-Poly1305, the
+16-byte authentication tag. Store all three: decryption needs them. CBC adds PKCS#7 padding (1..16 bytes), so the
+ciphertext is the next multiple of 16 bytes above the message length; GCM and ChaCha20-Poly1305 add no padding, the
+ciphertext has the length of the message and the tag is returned separately. Optional `aad` (additional
+authenticated data, e.g. a record header or a tenant id) is authenticated with GCM and ChaCha20-Poly1305 but not
+encrypted or returned; the decryption must supply the same value.
+
+With a stored key (mode 0) the flows are [ENC-1](../../../crypto-flows/cipher.mdx#fig-encrypt-1) (CBC),
+[ENC-2](../../../crypto-flows/cipher.mdx#fig-encrypt-2) (GCM) and
+[ENC-3](../../../crypto-flows/cipher.mdx#fig-encrypt-3) (ChaCha20-Poly1305); with a key from ECDH (modes 1/2)
+[ENC-4](../../../crypto-flows/cipher.mdx#fig-encrypt-4).
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                    | Type   | Description                                             |
-| --------------------------------------- | ------ | ------------------------------------------------------- |
-| `alg`<Req /> | String | Algorithm to use (e.g. AES256-GCM)                      |
-| `ext_kid`                               | String | External Key ID, 32 chars hex string                    |
-| `kid`<Req /> | String | Key ID, 32 chars hex string                             |
-| `msg`<Req /> | String | Plaintex to encrypt (max. 2048 bytes)                   |
-| `pubkey`                                | String | Base64 encoded external public key                      |
-| `ctx`                                   | String | Additional context data (HKDF argument) (max. 64 bytes) |
-| `aad`                                   | String | Optional AAD data for AES-GSM only                      |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: a stored `AES128` / `AES192` / `AES256` key of the size of `alg`. Modes 1/2: a private key with `ECDH`. |
+| `msg`<Req /> | String | Plaintext, strict base64, 1..2048 bytes decoded. Any length; CBC padding is added by the device. |
+| `alg`<Req /> | String | Cipher, case-sensitive, see [Possible `alg` values](#possible-alg-values). `AES*-ECB` is not supported (400). |
+| `aad` | String | Optional additional authenticated data, strict base64, 1..256 bytes decoded. Used by GCM and ChaCha20-Poly1305; ignored by CBC, but still validated. Absent = no AAD. |
+| `ext_kid` | String | Optional, selects mode 1: KID of a stored peer public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: raw peer public key, strict base64, at most 70 bytes decoded. The length must match the curve of `kid`: compressed X9.63 point for `SECP256R1` / `SECP256K1` (33 B), `SECP384R1` (49 B), `SECP521R1` (67 B); 32 B for an X25519 or Ed25519 `kid` (X25519 u-coordinate, little-endian, not an Ed25519 point); 56 B for X448. |
+| `hkdf_ctx` | String | Optional (modes 1/2): strict base64, 1..128 bytes decoded, appended to the HKDF info label `encedo-encrypt:v1:<alg>:`. Must not start with `encedo-` when decoded. Validated in mode 0 too. |
+| `hkdf_salt` | String | Optional (modes 1/2): HKDF salt, strict base64, 1..128 bytes decoded; absent = no salt. Validated in mode 0 too. |
+
+#### Request examples
+
+Mode 0, stored `AES256` key, GCM with AAD:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "AES256-GCM",
+  "msg": "SGVsbG8gd29ybGQ=",
+  "aad": "aGVhZGVy"
+}
+```
+
+Mode 0, stored `AES128` key, CBC:
+
+```json
+{
+  "kid": "8d1e0f6a2b3c4d5e6f708192a3b4c5d6",
+  "alg": "AES128-CBC",
+  "msg": "SGVsbG8gd29ybGQ="
+}
+```
+
+Mode 2, ChaCha20-Poly1305 with a key from ECDH between the stored X25519 key `kid` and the peer's X25519 public key,
+with an HKDF context (`tenant-1`):
+
+```json
+{
+  "kid": "5f2a9c0e7b14d3a68e01c4f7b29d6e3a",
+  "pubkey": "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=",
+  "alg": "CHACHA20-POLY1305",
+  "hkdf_ctx": "dGVuYW50LTE=",
+  "msg": "SGVsbG8gd29ybGQ="
+}
+```
 
 #### Response status code
 
 <ResponseCodes>
 <ResponseCode code="200" title="Operation successful">
 
+GCM or ChaCha20-Poly1305:
+
 ```json
 {
-  "ciphertext": "T96b12W+suWq7mHeba5E",
-  "iv": "zz0R+wb+Czj1OqAQ35bG0A==",
-  "tag": "J2TnT2veAxaHWTH9a6hy0g=="
+  "ciphertext": "N1yBpsvwFTpfhKk=",
+  "iv": "QmeMsdb7IEVqj7TZ",
+  "tag": "TXKXvOEGK1B1mr/kCS5TeA=="
+}
+```
+
+CBC (no `tag`; the 11-byte message is padded to 16 bytes):
+
+```json
+{
+  "ciphertext": "CDcSqiXucfOdhotBGdsEew==",
+  "iv": "puEw+PB+2It1adJyTY8akg=="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect arguments" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation:
+
+- The body is not JSON, or it arrived incomplete (the client stopped sending for 5 s, or the body was not complete
+  within 15 s).
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `alg` is missing, not a string or not one of the seven names (also `AES*-ECB` and a lower-case spelling).
+- `aad` is present but not a string, not strict base64, empty or longer than 256 bytes decoded.
+- `ext_kid` is present but not a string or not 32 hex characters.
+- `pubkey` is present but not a string, not strict base64 or longer than 70 bytes decoded (also when `ext_kid`
+  wins).
+- `hkdf_ctx` is present but not a string, not strict base64, empty, longer than 128 bytes decoded, or starts with
+  `encedo-` (also in mode 0).
+- `hkdf_salt` is present but not a string, not strict base64, empty or longer than 128 bytes decoded (also in mode 0).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; a non-JSON (upload) POST with an invalid file
+  name, or on EPA with any file name.
+
+Rejected by the operation:
+
+- Mode 0: `kid` is not an AES key (for example an EC key sent without `ext_kid` / `pubkey`), or its size is not the
+  key size of `alg` (`AES128-GCM` on an `AES256` key is refused too; `CHACHA20-POLY1305` needs an `AES256` key).
+- Modes 1/2: `kid` is not a private key with `ECDH` (for example an AES key).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- `kid` is not found (in every mode). An unknown `ext_kid` is 406, not 404.
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Modes 1/2: `ext_kid` is not found, has no `ECDH` or is of another curve; `pubkey` has the wrong length for the
+  curve or is not a valid point; the ECDH computation or the HKDF failed.
+- The encryption itself failed (library error).
+- The key material of the record could not be loaded (for example out of memory).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The key storage is not ready, the record of `kid` fails its integrity check, the key storage is damaged before
+  that record, or the device ran out of memory while looking the key up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the output or padding buffer, or inside the operation.
+- The random number generator failed to produce the IV.
+- The reply could not be built after the encryption (the audit entry `OK` is already written).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
-:::info
-The key type pointed to `ext_kid` or represented by `pubkey` MUST be the same as the `kid` key type. Otherwise, indirect ECDH will fail.
-:::
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `alg` → `ext_kid` → `pubkey` → `hkdf_ctx` → `hkdf_salt` →
+`aad`) → 500 (IV) → key lookup / ECDH → encryption → 200. A failure from the key lookup or the operation is reported
+by the state of `kid`: not found 404, key storage not ready 409, wrong key type or size 400, anything else 406.
+
+</details>
 
 #### Possible `alg` values
 
 | Value | Description |
 |---|---|
-| AES128-ECB | Regarding NIST SP 800-38A |
-| AES128-CBC | Regarding NIST SP 800-38A |
-| AES128-GCM | Regarding NIST SP 800-38D |
-| AES192-ECB | Regarding NIST SP 800-38A |
-| AES192-CBC | Regarding NIST SP 800-38A |
-| AES192-GCM | Regarding NIST SP 800-38D |
-| AES256-ECB | Regarding NIST SP 800-38A |
-| AES256-CBC | Regarding NIST SP 800-38A |
-| AES256-GCM | Regarding NIST SP 800-38D |
+| AES128-CBC | AES-CBC (NIST SP 800-38A) with PKCS#7 padding, 128-bit key, 16-byte IV, no tag |
+| AES192-CBC | AES-CBC with PKCS#7 padding, 192-bit key, 16-byte IV, no tag |
+| AES256-CBC | AES-CBC with PKCS#7 padding, 256-bit key, 16-byte IV, no tag |
+| AES128-GCM | AES-GCM (NIST SP 800-38D), 128-bit key, 12-byte IV, 16-byte tag |
+| AES192-GCM | AES-GCM, 192-bit key, 12-byte IV, 16-byte tag |
+| AES256-GCM | AES-GCM, 256-bit key, 12-byte IV, 16-byte tag (recommended) |
+| CHACHA20-POLY1305 | ChaCha20-Poly1305 (RFC 8439, IETF variant), 256-bit key (mode 0: an `AES256` key), 12-byte nonce, 16-byte tag |
+
+The values are case-sensitive. In mode 0 the key size must equal the size of the stored key, see
+[Key modes](#key-modes).
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `ciphertext` | String | Base64 encoded ciphertext |
-| `iv` | String | Base64 IV generated by the process |
-| `tag` | String | Optional TAG in base64 (for AES-GCM only) |
+| `ciphertext` | String | Ciphertext, base64. CBC: the padded length (the next multiple of 16 bytes above the length of `msg`); GCM / ChaCha20-Poly1305: the length of `msg`. |
+| `iv` | String | IV generated by the device, base64: CBC 16 bytes, GCM 12 bytes, ChaCha20-Poly1305 12 bytes (the nonce). |
+| `tag` | String | Authentication tag, base64 of 16 bytes. GCM and ChaCha20-Poly1305 only; absent for CBC. |
+
+Libraries that expect one AEAD output (WebCrypto, Python `cryptography`, libsodium `crypto_aead_chacha20poly1305_ietf`)
+take `ciphertext` followed by `tag`.
+
+:::note Changed in 1.3
+- `AES*-ECB` was removed (400); `CHACHA20-POLY1305` was added.
+- GCM uses a 12-byte IV (1.2.2: 16 bytes), so the output opens in any GCM library.
+- `aad` may be up to 256 bytes; the HKDF context field is `hkdf_ctx` (1.2.2: `ctx`, now ignored), `hkdf_salt` is new,
+  and the HKDF info label is `encedo-encrypt:v1:<alg>:`, so keys derived in modes 1/2 differ from those of 1.2.2.
+- An unknown `kid` is 404 and a key of the wrong type or size 400 (1.2.2: 406).
+- 1.3.1: in mode 0 the key size of `alg` must equal the stored key size (before, a smaller `alg` used the first bytes
+  of a larger key).
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_OK | 200; data: the KID. Written before the reply is built, so a later 500 still leaves the entry |
+| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_FAILED | 400 / 404 / 406 / 409 from the key lookup or the operation; 500 (buffer, IV, operation) |
+| LOG_TYPE_CRYPTO_ENCRYPT | LOG_RESULT_ERROR | 400 before the operation (also before the scope check, then with an empty subject) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
 
-## Decrypt
+401, 418, the device-state 409, the route 404 and the request-level codes are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
 
-### Decrypt a message
+#### Crypto flows
 
-<Endpoint method="POST" path="/api/crypto/cipher/decrypt" operationId="cryptoDecrypt" />
+- [ENC-1. Stored AES key, CBC](../../../crypto-flows/cipher.mdx#fig-encrypt-1)
+- [ENC-2. Stored AES key, GCM](../../../crypto-flows/cipher.mdx#fig-encrypt-2)
+- [ENC-3. Stored AES-256 key, ChaCha20-Poly1305](../../../crypto-flows/cipher.mdx#fig-encrypt-3)
+- [ENC-4. Key from ECDH (modes 1 and 2)](../../../crypto-flows/cipher.mdx#fig-encrypt-4)
 
-Decrypt a short data message and return the plaintext.
+## Decrypt a message
+
+<Endpoint method="POST" path="/api/crypto/cipher/decrypt" operationId="postCryptoCipherDecrypt" />
+
+Decrypts a ciphertext made by [Encrypt a message](#postCryptoCipherEncrypt) or by any standard implementation with the
+same key, and returns the plaintext. Send the `ciphertext`, `iv` and (GCM, ChaCha20-Poly1305) `tag` of the encryption,
+the same `alg`, the same `aad` and, in modes 1/2, the same `hkdf_ctx` / `hkdf_salt`. The key modes are those of the
+encryption; in modes 1/2 the receiving side uses its own private key as `kid` and the sender's public key as
+`ext_kid` or `pubkey` ([DEC-4](../../../crypto-flows/cipher.mdx#fig-decrypt-4)).
+
+- **GCM and ChaCha20-Poly1305** check the tag over `msg` and `aad` before any plaintext is returned; a wrong key, IV,
+  tag, AAD or a modified ciphertext is answered with 406 ([DEC-2](../../../crypto-flows/cipher.mdx#fig-decrypt-2),
+  [DEC-3](../../../crypto-flows/cipher.mdx#fig-decrypt-3)).
+- **CBC** checks the whole PKCS#7 padding in constant time and removes it; a bad padding (typically a wrong key or
+  IV) is answered with 406 and the output is wiped ([DEC-1](../../../crypto-flows/cipher.mdx#fig-decrypt-1)). CBC is
+  not authenticated: a modified ciphertext that keeps a valid padding gives 200 with modified data.
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                    | Type   | Description                                             |
-| --------------------------------------- | ------ | ------------------------------------------------------- |
-| `alg`<Req /> | String | Algorithm to use (e.g. AES256-GCM)                      |
-| `ext_kid`                               | String | External Key ID, 32 chars hex string                    |
-| `kid`<Req /> | String | Key ID, 32 chars hex string                             |
-| `msg`<Req /> | String | Ciphertext to decrypt (max. 2048 bytes)                 |
-| `pubkey`                                | String | Base64 encoded external public key                      |
-| `ctx`                                   | String | Additional context data (HKDF argument) (max. 64 bytes) |
-| `iv`                                    | String | Ciphertext IV                                           |
-| `tag`                                   | String | TAG value if AES-GCM used                               |
-| `aad`                                   | String | Optional AAD data for AES-GSM only                      |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: the stored AES key of the encryption. Modes 1/2: the receiver's private key with `ECDH`. |
+| `msg`<Req /> | String | Ciphertext, strict base64, 1..2064 bytes decoded (2048 + one block). CBC: a multiple of 16 bytes. Without the tag. |
+| `alg`<Req /> | String | Cipher of the encryption, case-sensitive, see [Possible `alg` values](#possible-alg-values). |
+| `iv`<Req /> | String | IV of the encryption, strict base64: CBC exactly 16 bytes; GCM 12 bytes (or 16 bytes for ciphertexts made with a 16-byte IV, e.g. by firmware before 1.3); ChaCha20-Poly1305 exactly 12 bytes. |
+| `tag` | String | Authentication tag, strict base64 of exactly 16 bytes. Required for GCM and ChaCha20-Poly1305; CBC ignores it, but a sent `tag` must still be 16 bytes. |
+| `aad` | String | Additional authenticated data of the encryption, strict base64, 1..256 bytes decoded; absent = no AAD. Ignored by CBC, but still validated. |
+| `ext_kid` | String | Optional, selects mode 1: KID of the sender's stored public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: the sender's raw public key, strict base64, at most 70 bytes decoded; lengths as in [Encrypt a message](#postCryptoCipherEncrypt). |
+| `hkdf_ctx` | String | Optional (modes 1/2): the `hkdf_ctx` of the encryption, strict base64, 1..128 bytes decoded, not starting with `encedo-`. Validated in mode 0 too. |
+| `hkdf_salt` | String | Optional (modes 1/2): the `hkdf_salt` of the encryption, strict base64, 1..128 bytes decoded. Validated in mode 0 too. |
+
+#### Request examples
+
+Mode 0, AES-256-GCM (the reply of the first encryption example):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "AES256-GCM",
+  "msg": "N1yBpsvwFTpfhKk=",
+  "iv": "QmeMsdb7IEVqj7TZ",
+  "tag": "TXKXvOEGK1B1mr/kCS5TeA==",
+  "aad": "aGVhZGVy"
+}
+```
+
+Mode 1, ChaCha20-Poly1305 from a peer: `kid` is the receiver's X25519 key, `ext_kid` the sender's imported X25519
+public key:
+
+```json
+{
+  "kid": "5f2a9c0e7b14d3a68e01c4f7b29d6e3a",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "alg": "CHACHA20-POLY1305",
+  "hkdf_ctx": "dGVuYW50LTE=",
+  "msg": "19ulvUVzw1RwpKM=",
+  "iv": "uVJCPmit9DWLg3Oy",
+  "tag": "WSJ+gL/6CvqbSj0/kcEhTg=="
+}
+```
 
 #### Response status code
 
@@ -133,42 +414,142 @@ Decrypt a short data message and return the plaintext.
 
 ```json
 {
-  "plaintext": "SGVsbG9Xb3JsZDAxMjM0NQ=="
+  "plaintext": "SGVsbG8gd29ybGQ="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation:
+
+- The body is not JSON, or it arrived incomplete (the client stopped sending for 5 s, or the body was not complete
+  within 15 s).
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2064 bytes decoded; CBC: not a multiple of
+  16 bytes.
+- `alg` is missing, not a string or not one of the seven names (also `AES*-ECB`).
+- `iv` is missing, not a string, not strict base64, or of the wrong length (CBC not 16 bytes, GCM not 12 or 16 bytes,
+  ChaCha20-Poly1305 not 12 bytes).
+- `tag` is missing for GCM / ChaCha20-Poly1305, or present but not a string, not strict base64 or not 16 bytes.
+- `aad` is present but not a string, not strict base64, empty or longer than 256 bytes decoded.
+- `ext_kid`, `pubkey`, `hkdf_ctx` or `hkdf_salt` is present but invalid (as in
+  [Encrypt a message](#postCryptoCipherEncrypt)).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; a non-JSON (upload) POST with an invalid file
+  name, or on EPA with any file name.
+
+Rejected by the operation:
+
+- Mode 0: `kid` is not an AES key, or its size is not the key size of `alg`.
+- Modes 1/2: `kid` is not a private key with `ECDH`, or its key material could not be loaded.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- `kid` is not found. An unknown `ext_kid` is 406, not 404.
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- GCM / ChaCha20-Poly1305: the tag does not match (wrong key, `iv`, `tag`, `aad`, `alg`, HKDF parameters, or modified
+  data). ChaCha20-Poly1305 wipes the output.
+- CBC: the padding is invalid (typically a wrong key, `iv` or `alg`).
+- Modes 1/2: `ext_kid` is not found, has no `ECDH` or is of another curve; `pubkey` has the wrong length for the curve
+  or is not a valid point; the ECDH computation or the HKDF failed.
+- The decryption library failed, or (mode 0) the key material of the record could not be loaded.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The key storage is not ready, the record of `kid` fails its integrity check, the key storage is damaged before
+  that record, or the device ran out of memory while looking the key up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the output buffer, or inside the operation.
+- The reply could not be built after the decryption (the audit entry `OK` is already written).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
-:::info
-The key type pointed to `ext_kid` or represented by `pubkey` MUST be the same as the `kid` key type. Otherwise, indirect ECDH will fail.
-:::
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `alg` → `ext_kid` → `pubkey` → `hkdf_ctx` → `hkdf_salt` →
+`iv` with its length → `aad` → `tag` → `iv` present → `tag` present → CBC `msg` length) → key lookup / ECDH →
+decryption and tag check → CBC padding → 200. A failure from the key lookup or the operation is reported by the
+state of `kid`, as in [Encrypt a message](#postCryptoCipherEncrypt).
+
+</details>
 
 #### Possible `alg` values
 
-Check the list [here](encryption-decryption.mdx#possible-alg-values).
+The values of [Encrypt a message](#possible-alg-values).
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `plaintext` | String | Base64 decrypted plaintext |
+| `plaintext` | String | Decrypted data, base64 (CBC: padding checked and removed). |
+
+:::note Changed in 1.3
+- `AES*-ECB` was removed; `CHACHA20-POLY1305` was added. `iv` is required for every algorithm.
+- GCM accepts a 12-byte IV (current encryption) and still a 16-byte one.
+- CBC checks the whole PKCS#7 padding in constant time; a bad padding is 406 and the output is wiped.
+- HKDF fields and label as in [Encrypt a message](#postCryptoCipherEncrypt): `hkdf_ctx` (was `ctx`), `hkdf_salt`,
+  `encedo-encrypt:v1:<alg>:`. Data encrypted by 1.2.2 in modes 1/2 does not decrypt on 1.3.
+- An unknown `kid` is 404 and a key of the wrong type or size 400 (1.2.2: 406); 1.3.1: in mode 0 the key size of
+  `alg` must equal the stored key size.
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_OK | 200; data: the KID. Written before the reply is built, so a later 500 still leaves the entry |
+| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_FAILED | 400 / 404 / 406 / 409 from the key lookup or the operation (also a failed tag or padding check); 500 inside the operation |
+| LOG_TYPE_CRYPTO_DECRYPT | LOG_RESULT_ERROR | 400 before the operation (also before the scope check, then with an empty subject) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+A 500 for the output buffer, 401, 418, the device-state 409, the route 404 and the request-level codes are not logged.
+See [Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [DEC-1. Stored AES key, CBC](../../../crypto-flows/cipher.mdx#fig-decrypt-1)
+- [DEC-2. Stored AES key, GCM](../../../crypto-flows/cipher.mdx#fig-decrypt-2)
+- [DEC-3. Stored AES-256 key, ChaCha20-Poly1305](../../../crypto-flows/cipher.mdx#fig-decrypt-3)
+- [DEC-4. Key from ECDH (modes 1 and 2)](../../../crypto-flows/cipher.mdx#fig-decrypt-4)

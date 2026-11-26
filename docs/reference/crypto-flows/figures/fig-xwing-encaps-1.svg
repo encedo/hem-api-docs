@@ -22,7 +22,7 @@
 <polyline class="ln sec" points="425,160 450,160" marker-end="url(#xw1-sec)"></polyline>
 <rect class="box chip " x="12" y="200" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="217" text-anchor="middle">ext_kid</text>
-<text class="bs" x="115" y="232" text-anchor="middle">32 hex, X25519 key</text>
+<text class="bs" x="115" y="232" text-anchor="middle">32 hex, X25519, ECDH flag</text>
 <polyline class="ln pub" points="218,220 265,220" marker-end="url(#xw1-pub)"></polyline>
 <rect class="box " x="265" y="196" width="160" height="52" rx="4"></rect>
 <text class="bt" x="345" y="219" text-anchor="middle">stored key ext_kid</text>

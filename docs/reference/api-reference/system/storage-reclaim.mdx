@@ -1,5 +1,388 @@
 ---
-title: "STUB system/storage-reclaim"
+title: "Storage reclaim"
+description: "Reports on and requests the reclaim (defragmentation) of the key storage, which frees the space of deleted keys and repairs a broken key chain at the next boot."
 ---
 
-STUB - to be written.
+<Roles user master ext />
+
+<Scope main="system:config" />
+
+Both endpoints need an initialised device and a valid token whose scope contains exactly `system:config` (any
+role). They work over plain HTTP and in both builds (PPA and EPA).
+
+## What the reclaim does {/* #what-the-reclaim-does */}
+
+The device keeps its keys as records written one after another into the key storage flash, like a log. A new key is
+always appended at the end. Deleting a key turns its record into a deleted record (a hole), and changing a key
+(`keymgmt/update`, a TLS certificate renewal or re-import) writes a new record at the end and deletes the old one.
+Holes are not reused, so the free space at the end shrinks with every delete and update. When it runs out,
+[creating](../key-management/create-a-key.mdx#postKeymgmtCreate), importing or deriving keys fails with 409 (user
+keys cannot use the last 8128 bytes, which are kept for system records such as the TLS key).
+
+The reclaim compacts the key storage: the live records slide down over the holes, and the space of the deleted
+records becomes free at the end. In the same pass it
+
+- resolves **duplicate KIDs**: two copies of one key, left by an update that was interrupted; the older copy is
+  deleted;
+- removes the **broken ranges** of a broken key chain (see below); the keys in them are lost for good, every other
+  record is kept.
+
+The reclaim runs at the next boot, before USB starts, so no request can use the key storage meanwhile. It moves the
+records sector by sector (the key storage is divided into 128 KB flash sectors) with a journal in a reserved flash area: a
+power loss at any point is finished at the following boot. KIDs, labels and key material of the kept records do not
+change; the boot takes some seconds longer than usual.
+
+## When to run it {/* #when-to-run-it */}
+
+A reclaim is maintenance, not a routine operation. Run it when:
+
+- creating, importing or deriving keys fails with 409 because the key storage is full;
+- many keys have been deleted or updated (key rotation): `repo_stats.deleted` of the
+  [self-test](self-test.mdx#getSystemSelftest) or `deleted` / `deleted_size` of the [report](#getSystemDefragCheck)
+  is high, and the report says `"reclaimable": true`;
+- [`GET /api/system/status`](version-and-status.mdx#getSystemStatus) reports `"keystore": "broken"`.
+
+**Broken key chain.** At every boot the device walks the key storage. A damaged area that the walk cannot read
+through (a record length that is 0 or out of range, a record running into erased flash, a deleted record whose
+length takes in a live record after a flash read error) is a broken range. Up to 8 broken ranges are tolerated: every
+key storage operation skips them, the keys in them are lost and all other keys stay usable, and new keys are
+appended as usual (with more than 8, a walk of the key storage stops at the 9th; a break that appears while the
+device runs stops the walks until the next boot). Nothing is repaired in the background: the status shows `"keystore": "broken"` and
+`LOG_TYPE_STORAGE_REPAIR` / FAILED is logged at each such boot (data: flash address of the first broken range,
+number of 32-byte chunks in all ranges; 2 × uint32 LE). The reclaim is the only way to remove the ranges; with
+broken ranges any gain is enough to run it.
+
+Procedure:
+
+1. Call [`GET /api/system/defrag/check`](#getSystemDefragCheck) and read the report. Run the reclaim only when
+   `reclaimable` is `true`.
+2. Call [`GET /api/system/defrag/start`](#getSystemDefragStart). It answers 202 and restarts the device about 2 s
+   later; the reclaim runs during the boot.
+3. Poll [`GET /api/system/status`](version-and-status.mdx#getSystemStatus) until the device answers, log in again
+   (all tokens are invalid after the restart) and call `defrag/check` again: `deleted` should be lower and `broken`
+   0. The boot result is in the [audit log](../audit-log.mdx) as `LOG_TYPE_STORAGE_DEFRAG`.
+
+:::warning
+A reclaim that cannot be finished safely at boot locks the key storage: `GET /api/system/status` then reports
+`"defrag": "service"` and key operations fail. Such a device has to be recovered by Encedo with a service firmware.
+:::
+
+## Get the reclaim report
+
+<Endpoint method="GET" path="/api/system/defrag/check" operationId="getSystemDefragCheck" />
+
+A dry run of the reclaim: walks the key storage, counts the live, deleted and invalid records, the broken ranges and
+the duplicate KIDs, and computes the reclaim plan. Nothing is written. Use it to decide whether a reclaim is useful
+(`reclaimable`), for example to show a hint in a management application; it is safe to call at any time.
+
+`reclaimable` is `true` when [`defrag/start`](#getSystemDefragStart) would run the reclaim: no invalid records, and
+either duplicates to resolve or a plan that can be carried out safely. A plan must free at least 8 KB, the data it
+moves must fit the backup area, and it must shift the records by at least 8 KB at every 128 KB sector boundary it
+crosses; with broken ranges the plan must start at or before the first one, and any gain is enough. A
+`deleted_size` of 8 KB or more therefore does not by itself mean that the storage is reclaimable.
+
+The check holds the key storage lock while it runs, so key operations wait for it, and it needs about 144 KB of free
+RAM: when that is not available now the call answers 503; retry later. It reads only, so the failure (FLS) state is
+not checked: it also works in a failure state, except a remote soft brick (503). It is not audit-logged.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `system:config`. |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "used": 114848,
+  "keys": 243,
+  "deleted": 46,
+  "deleted_size": 12352,
+  "invalid": 0,
+  "duplicates": 0,
+  "reclaimable": true,
+  "reclaimable_size": 12352,
+  "broken": 0,
+  "broken_size": 0,
+  "reserved": "idle"
+}
+```
+
+The reclaim report; the members come in this order.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is not initialised.
+- The key storage is not ready (for example locked after a reclaim that could not be finished).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The check failed, or the report could not be built.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" title="Service unavailable">
+
+- Not enough free RAM for the check now (it needs about 144 KB): retry later.
+- Remote soft brick (FLS `0x80`): the connection is closed.
+
+</ResponseCode>
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (software install / disk format) → 409 (not initialised) → 401 (no token) → 403 (scope) → 409 (key storage not
+ready) / 503 (no RAM) / 500 → 200.
+
+</details>
+
+#### Response data for successful operation
+
+Sizes are in bytes (multiples of the 32-byte chunk of the key storage).
+
+| Name | Type | Description |
+|---|---|---|
+| `used` | Integer | Bytes of the key storage in use: the end of the last record, broken ranges included. |
+| `keys` | Integer | Live key records (outside broken ranges). |
+| `deleted` | Integer | Deleted records (holes). |
+| `deleted_size` | Integer | Bytes held by the deleted records. |
+| `invalid` | Integer | Live records that fail the record check (CRC32) while the storage goes on after them. With any of them the reclaim is refused (`defrag/start` answers 409); they are not deleted automatically. |
+| `duplicates` | Integer | KIDs stored more than once; the reclaim deletes the older copy. When this or `invalid` is non-zero the plan is not computed and `reclaimable_size` is 0. |
+| `reclaimable` | Boolean | `true` = `defrag/start` would run the reclaim (202); see above for the conditions. |
+| `reclaimable_size` | Integer | Bytes the plan frees; 0 when no plan is feasible or when duplicates or invalid records were found. |
+| `broken` | Integer | Broken ranges of the key chain found at boot; 0 = the chain is whole. See [When to run it](#when-to-run-it). |
+| `broken_size` | Integer | Bytes in the broken ranges. Their keys are lost; the reclaim leaves them out. |
+| `reserved` | String | State of the reserved flash area used by the reclaim, see below. |
+
+#### `reserved` values {/* #reserved-values */}
+
+| Value | Description |
+|---|---|
+| `idle` | No reclaim running or requested (the normal state). |
+| `ours` | A reclaim entry: a reclaim was requested and the device has not restarted yet, or the journal of an interrupted reclaim that the next boot finishes. |
+| `erased` | The area is empty (all bytes 0xFF). |
+| `foreign` | The area holds other data; a reclaim request overwrites it. |
+
+:::note Changed in 1.3
+New in 1.3. 1.3.1: a broken key chain is reported in `broken` / `broken_size` and every record after it is counted
+as usual (it was a 500); the record check is CRC32 (was CRC16); also refused with 409 while the disks are being
+formatted.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:config` |
+
+The check itself is not audit-logged.
+
+## Request the reclaim
+
+<Endpoint method="GET" path="/api/system/defrag/start" operationId="getSystemDefragStart" />
+
+Runs the same check as [`defrag/check`](#getSystemDefragCheck) and, when there is something to reclaim
+(`reclaimable` is `true`), records a reclaim request in the reserved flash area, writes the audit entry, replies 202
+with the report and `Connection: close` and restarts the device about 2 s later. The reclaim runs during that boot
+(see [What the reclaim does](#what-the-reclaim-does)). Like every restart requested through the API, it clears the
+bootloader reset counter first (see [Reboot](reboot.mdx#getSystemReboot)). The endpoint is a GET, as reboot and
+shutdown.
+
+When there is nothing to reclaim the call answers 200 with the report and writes nothing; with broken ranges this
+means that no reclaim pass can remove them (the storage stays usable, the ranges stay skipped). When the report
+counts invalid records the reclaim is refused with 409 and the report. A repeated call while a request is already
+pending answers 202 again.
+
+The reclaim rewrites the whole key storage, so it is refused in any failure (FLS) state, before the token is
+checked. At boot the reclaim can still be refused: a duplicate KID that cannot be resolved (more than two copies, a
+newer copy that fails the record check, or a pair that is not an interrupted update), or, with broken ranges, no
+feasible pass after all. Then no record is moved (duplicate pairs resolved before it stay resolved), the request is
+cleared and the boot entry is logged FAILED.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `system:config`. |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "used": 114848,
+  "keys": 243,
+  "deleted": 3,
+  "deleted_size": 576,
+  "invalid": 0,
+  "duplicates": 0,
+  "reclaimable": false,
+  "reclaimable_size": 0,
+  "broken": 0,
+  "broken_size": 0,
+  "reserved": "idle"
+}
+```
+
+- Nothing to reclaim (`reclaimable` is `false`): no duplicates and no feasible plan. Nothing is written. `broken`
+  may be non-zero: no reclaim pass can remove those ranges.
+
+</ResponseCode>
+<ResponseCode code="202" title="Accepted">
+
+```json
+{
+  "used": 114848,
+  "keys": 243,
+  "deleted": 46,
+  "deleted_size": 12352,
+  "invalid": 0,
+  "duplicates": 0,
+  "reclaimable": true,
+  "reclaimable_size": 12352,
+  "broken": 0,
+  "broken_size": 0,
+  "reserved": "idle"
+}
+```
+
+- Reclaim requested; the report was taken before the request. `Connection: close`; the device restarts about 2 s
+  later and runs the reclaim during the boot.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+With the report as the body:
+
+```json
+{
+  "used": 114848,
+  "keys": 243,
+  "deleted": 46,
+  "deleted_size": 12352,
+  "invalid": 1,
+  "duplicates": 0,
+  "reclaimable": false,
+  "reclaimable_size": 0,
+  "broken": 0,
+  "broken_size": 0,
+  "reserved": "idle"
+}
+```
+
+- `invalid` is greater than 0: records fail the record check, and the reclaim is refused (they are not deleted
+  automatically).
+
+With an empty body:
+
+- The device is in a failure (FLS) state (checked before the token).
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is not initialised.
+- The key storage is not ready.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The check failed.
+- The request could not be recorded: writing the reserved flash area failed, or it holds the journal of an
+  interrupted reclaim, which only the boot may continue (restart the device to let it finish).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" title="Service unavailable">
+
+- Not enough free RAM for the check now (it needs about 144 KB): retry later.
+- Remote soft brick (FLS `0x80`): the connection is closed.
+
+</ResponseCode>
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS state) → 409 (software install / disk format) → 409 (not initialised) → 401 (no token) → 403 (scope) → 409
+(key storage not ready) / 503 (no RAM) / 500 → 409 (`invalid` > 0, with the report) → 200 (nothing to reclaim) → 500
+(request not recorded) → 202.
+
+</details>
+
+The reply body of 200, 202 and the `invalid` 409 is the report described under
+[Response data](#response-data-for-successful-operation) of `defrag/check` (it is left out when there was no memory
+to build it). All other replies have an empty body.
+
+:::note Changed in 1.3
+New in 1.3. 1.3.1: refused with 409 in any failure (FLS) state and while the disks are being formatted; broken
+ranges of the key chain are removed by the reclaim; the restart clears the bootloader reset counter.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:config` |
+| LOG_TYPE_STORAGE_DEFRAG | LOG_RESULT_OK | 202; data: reclaimable bytes, deleted bytes (2 × uint32 LE) |
+| LOG_TYPE_STORAGE_DEFRAG | LOG_RESULT_OK | Next boot: result 0 (reclaim done, or an interrupted reclaim finished) or 1 (nothing to reclaim) |
+| LOG_TYPE_STORAGE_DEFRAG | LOG_RESULT_FAILED | Next boot: result 2 (duplicate KID that cannot be resolved), 3 (invalid record) or 5 (broken ranges that no reclaim pass can remove); nothing moved |
+| LOG_TYPE_STORAGE_DEFRAG | LOG_RESULT_ERROR | Next boot: the reclaim could not be finished safely; the key storage is locked (`"defrag": "service"`) |
+
+The boot entry carries 3 × uint32 LE: the result, the duration in seconds and the number of recovery steps taken
+(0 .. 2; non-zero means that an interrupted reclaim was finished). It is written only when a reclaim was requested,
+an interrupted one was finished, or the key storage was locked.

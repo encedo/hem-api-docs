@@ -13,6 +13,8 @@ Random bytes from the device DRBG. Access: TLS; any valid token on an initialise
 
 Endpoint: [`GET /api/crypto/random/{n}`](../api-reference/cryptography-operations/random.mdx#getCryptoRandomN)
 
+Without the suffix, [`GET /api/crypto/random`](../api-reference/cryptography-operations/random.mdx#getCryptoRandom) returns 32 bytes in the same way.
+
 ### RANDOM-1. Random bytes {/* #fig-random-1 */}
 
 Every IV, nonce, seed and random key in this annex comes from a Hash_DRBG seeded the same way; the TRNG output is never used directly.
@@ -21,7 +23,7 @@ Every IV, nonce, seed and random key in this annex comes from a Hash_DRBG seeded
 
 | Request field | Becomes |
 |---|---|
-| `n` | path suffix, 1..8192, default 32 |
+| `n` | path suffix `/<n>`, decimal 1..8192 (leading zeros allowed); no suffix = 32; empty, not starting with a digit, 0, more than 8192 or trailing characters (`5x`, `5/`) → 400; anything after `random` without a leading `/` (also a query string) → 404 |
 
 | Response field | Value |
 |---|---|

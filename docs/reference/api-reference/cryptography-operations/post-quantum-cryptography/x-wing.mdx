@@ -1,5 +1,382 @@
 ---
-title: "STUB cryptography-operations/post-quantum-cryptography/x-wing"
+title: "X-Wing"
+description: "Hybrid post-quantum key encapsulation (X-Wing: ML-KEM-768 + X25519) with two keys stored in the device: encapsulation and decapsulation."
 ---
 
-STUB - to be written.
+<Roles user master={false} ext />
+
+<Scope main={["keymgmt:use:<KID>", "keymgmt:use:<EXT_KID>"]} />
+
+Both values are needed: `<KID>` is the Key ID sent in `kid` (the ML-KEM-768 key), `<EXT_KID>` the one sent in
+`ext_kid` (the X25519 key). Send a token whose `scope` is an array holding both; each must equal
+`keymgmt:use:<kid>` / `keymgmt:use:<ext_kid>` exactly (case-sensitive, as sent; only the first 8 values of the array
+count). A master token (role `M`) is refused even with these scopes.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+`ss` and `ct` are strict base64 (RFC 4648 §4, `+/` alphabet with `=` padding, no whitespace, never base64url). See
+[Encoding](../../../../preliminary/protocol.md#encoding).
+:::
+
+:::note New in 1.3
+X-Wing is new since 1.2.2.
+:::
+
+X-Wing (draft-connolly-cfrg-xwing-kem) is a hybrid KEM: it combines ML-KEM-768 (post-quantum) with X25519
+(classical) so that the shared secret stays secure as long as **either** of the two holds. Use it instead of plain
+[ML-KEM](ml-kem.mdx) when you want post-quantum protection without giving up the well-studied classical curve. It is
+used the same way as any KEM: the sender encapsulates to the recipient's public key and gets a 32-byte `ss` and a
+ciphertext `ct`; the recipient decapsulates `ct` and gets the same `ss`.
+
+**Keys.** There is no X-Wing key type. An X-Wing key is a pair of stored keys:
+
+| Field | Key | Public part |
+|---|---|---|
+| `kid` | `MLKEM768` key | pk<sub>M</sub>, 1184 bytes |
+| `ext_kid` | `CURVE25519` key with the `ECDH` flag (the default of a `CURVE25519` key; also mode `ECDH_RAW`) | pk<sub>X</sub>, 32 bytes, little-endian |
+
+Create both with [`POST /api/keymgmt/create`](../../key-management/create-a-key.mdx#postKeymgmtCreate) (without
+`mode`). The X-Wing public key is pk<sub>M</sub> ‖ pk<sub>X</sub> (1216 bytes): read both `pubkey` values with
+[`GET /api/keymgmt/get/{kid}`](../../key-management/get-a-public-key.mdx#getKeymgmtGetKid), decode them and concatenate
+them in this order. The draft derives both key pairs from one 32-byte seed; the HEM stores them as two separate keys,
+which makes no difference to encapsulation and decapsulation.
+
+**Computation** (both sides, X25519 values little-endian as in RFC 7748):
+
+- ss<sub>M</sub>, ct<sub>M</sub> = ML-KEM-768.Encaps(pk<sub>M</sub>)
+- ephemeral X25519 key e from the DRBG; ct<sub>X</sub> = X25519(e, 9), ss<sub>X</sub> = X25519(e, pk<sub>X</sub>)
+- `ss` = SHA3-256(ss<sub>M</sub> ‖ ss<sub>X</sub> ‖ ct<sub>X</sub> ‖ pk<sub>X</sub> ‖ `\.//^\`), `ct` = ct<sub>M</sub> ‖ ct<sub>X</sub> (1088 + 32 = 1120 bytes)
+
+The result interoperates with other X-Wing implementations of the draft.
+
+Both operations return `ss` to the caller. To keep the secret inside the device, use [HPKE](../hpke.mdx) with the
+`X-Wing` suite instead: it needs an `MLKEM768` and a `CURVE25519` key both created with the mode `HPKE`, which this
+page refuses (an `HPKE` X25519 key has no `ECDH` flag, and `decaps` refuses an `HPKE` ML-KEM key).
+
+## Encapsulate a shared secret
+
+<Endpoint method="POST" path="/api/crypto/pqc/xwing/encaps" operationId="postCryptoPqcXwingEncaps" />
+
+Encapsulates a fresh shared secret to the X-Wing public key formed by the stored keys `kid` and `ext_kid` and
+returns `ss` together with the ciphertext `ct` for the key holder
+([XWING-1](../../../crypto-flows/post-quantum.mdx#fig-xwing-encaps-1)). All randomness comes from the device DRBG;
+every call gives a new `ss` / `ct` pair.
+
+Encapsulation uses only the public keys, so a host can do the same with any X-Wing library. What the HEM adds is a
+trusted recipient key, created or imported under two KIDs and usable only with the matching scopes. Both keys may be
+public keys imported with [`POST /api/keymgmt/import`](../../key-management/import-a-key.mdx#postKeymgmtImport), to
+encapsulate to someone else's X-Wing key.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scopes `keymgmt:use:<KID>` and `keymgmt:use:<EXT_KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-KEM-768 half, 32 hex characters (either case; the scope must use the same spelling). An `MLKEM768` key pair or imported public key; another ML-KEM size or key type → 400 after the lookup. |
+| `ext_kid`<Req /> | String | The X25519 half, 32 hex characters. A `CURVE25519` key with the `ECDH` flag (created, derived or imported); an `ED25519` key or an X25519 key of mode `HPKE` (no `ECDH` flag) → 400 after the lookup. |
+
+Other body fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ext_kid": "ffeeddccbbaa99887766554433221100"
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "alg": "X-Wing",
+  "ss": "q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4k=",
+  "ct": "QLAx9HPdudG0v8kgcTlJg4aue+PIpJb3w+6xGh+7p8jWV1dquiVs3i62OkfDBmuYoD6uR5GL/I/NDHG3YD/Nz2fBzXm0DDPSR9Kyoa0j7aWpl/VhX3ysGWyAUVZ23lihO8Uv4SU2vJehRNxwOWDMXF4+o0MzciL91VrtuiDsdaz0tLmQ1oOYd5sZ0nwc9lpesvhlCAJxhMFZoY6Oh9DTySEsr6LWBctHmuwzD26+6RwqaS8hSWgx4UcGKOlhukM5/PpzPqXGCWsl1HIlI4SxqwmWvXOn10sSjDaeVguAzYLy5SE8g/yt8UaYlrUGUDaBEaB0T63BiFwuPTySCxlPyvL8FI51eB2/RjPFRiK9R6+HFKKK6RkXsYlR+GvTIZUurze/Bt2cFPR8IRBXTl/qYhdkEJficm5y81KBI8TCeB26LIdBnjDOdQ+/l8YP5EH5qcmN8M3BgpiXDak0GmjXwjNB/KKo+bmm201Cda9j/CcRbz+Dg6lrEbWKZ9pG2vMC9Lkya+qbpnqq9qdhe50SrE+ZCr2m7vH9PBm1LoTQuXEwfcsfRp1y2dmQ75bsoeODYtKgXa06KxyV5zdCMRefP1YoqjbrPCiHqE7AVbfXukUgjGeYjmmVOFs+bm+LYIGL0q0WY3dQsC1SrNuzW+U5Uw3inzXgswy/hE8yiZ7UksRwydSdBmkbe2Nml1MQ14G0zhkHlu6sPtoJbHRg8lX8M9GgSn0K84ywtq4n7bwFthb6GB2GiEqti2OhahQsMgtIANfeJTA7SECC2vQnUmGc8LPbGSE0WmOGTMonk2cpwt96cZ3c1rvMVNSf9vhDMuhWy8TAsf04MuCdKRqwP+231xCGLuK+vHdreJ5rEXedMkamTjjXvk3GRkMxh1jdALYD8tWZ24abaseFO5WqpqLSwE7Fq43wOGAaUsFkh41fSALvAdZv0c+KBUtuJuyoBJ3oTTfCPacSColkCKaSfC/NP5HAwwvmULntliCKbjnMMtczxYcBA+aMsh2AYereu+MtGhLhw5s4qeTwhz/IC9jN6sWKRoVt+vJyXJhJYOhoX+qpe6TErQCa6HieXbEcv3QMMfmwK2rCCPpNwH14yWTYXryBMNwtggNkmOf4JIpsf6l08SOLNq5wP/4UsylQgpBvhEwFH6CtEo1BKQCFQDGe5osGz79kiWbRQ0/jmPdvJzL4AJo3AQRhtv3A/h1+QuzgTaJYnA1Bagn+Unr3QZKlOm/qGfNiS//q/D7sy35EY6aJH5LXQt2eNfs6/wV/QgECE1x2UQWNzdh0KMDeydasRLtwK6p1CK/nElFsCdD+6xkmv4+DtSgDbgFvHFDWffhRyvIFR1Pt8xzfdrCVXoAdVRHk9w0r1ggH1e1VnCYGaX9mxZJyOuMxuvno885EpMiZlOa/AnDOFEY4DB/CkjVzZmEOAdwmPMhMmvp2V1Dna7Kr2ktLQ4QSgZFJMh/zRpigbkMPwXYov4322WV6Dj4A+Q=="
+}
+```
+
+`ss` is 32 bytes, `ct` = ct<sub>M</sub> ‖ ct<sub>X</sub>, 1120 bytes.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` or `ext_kid` is missing, not a string or not 32 hex characters.
+
+Rejected by the operation (audit result FAILED):
+
+- `kid` is not an `MLKEM768` key with a public part (another ML-KEM size, an ML-DSA, ECC or symmetric key).
+- `ext_kid` is not a `CURVE25519` key with the `ECDH` flag (an `ED25519` key, an X25519 key of mode `HPKE`, another
+  type).
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token lacks `keymgmt:use:<kid>` or `keymgmt:use:<ext_kid>` (exact and case-sensitive, as sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+- The scope of `kid` is checked before the format of `ext_kid`: an invalid `ext_kid` with a missing `kid` scope
+  gives 403.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with the `kid` or the `ext_kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The encapsulation failed: the ML-KEM-768 encapsulation (also a DRBG failure inside it), the X25519 key generation
+  or agreement, or the SHA3-256 combiner.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when a key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the ciphertext buffer, the X25519 key objects or the reply.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON) → 400 (`kid` format) → 403 (`kid` scope / role) → 400 (`ext_kid` format) → 403 (`ext_kid` scope) →
+500 (ciphertext buffer) → `kid` lookup and type (404 / 409 / 400) → `ext_kid` lookup and type (404 / 409 / 400) → 406
+(encapsulation) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `alg` | String | Always `X-Wing`. |
+| `ss` | String | Shared secret, 32 bytes, base64 (44 characters). Wiped from the device buffers after the reply. |
+| `ct` | String | Ciphertext ct<sub>M</sub> ‖ ct<sub>X</sub> for the key holder, 1088 + 32 = 1120 bytes, base64. |
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_PQC_XWING_ENCAPS | LOG_RESULT_OK | 200; data: the ML-KEM KID `kid` (`ext_kid` is not logged) |
+| LOG_TYPE_CRYPTO_PQC_XWING_ENCAPS | LOG_RESULT_FAILED | 400 (key type), 404, 406, 409 (key storage), 500 (X25519 key objects) |
+| LOG_TYPE_CRYPTO_PQC_XWING_ENCAPS | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope of the failing key |
+
+A 500 for the ciphertext buffer or for the reply allocation is not logged; a 500 while encoding the reply comes after
+the `OK` entry. 401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [XWING-1. Encapsulate](../../../crypto-flows/post-quantum.mdx#fig-xwing-encaps-1)
+
+## Decapsulate a shared secret
+
+<Endpoint method="POST" path="/api/crypto/pqc/xwing/decaps" operationId="postCryptoPqcXwingDecaps" />
+
+Decapsulates an X-Wing ciphertext `ct` (ct<sub>M</sub> ‖ ct<sub>X</sub>, 1120 bytes) with the two stored private keys
+and returns the 32-byte shared secret `ss`, the same value the sender got
+([XWING-2](../../../crypto-flows/post-quantum.mdx#fig-xwing-decaps-1)): ss<sub>M</sub> = ML-KEM-768.Decaps(ct<sub>M</sub>),
+ss<sub>X</sub> = X25519(sk<sub>X</sub>, ct<sub>X</sub>), then the SHA3-256 combiner of the encapsulation.
+
+Both keys must be private keys held by the device: `kid` an `MLKEM768` key pair generated in the device without the
+`HPKE` flag, `ext_kid` a `CURVE25519` key pair with the `ECDH` flag. Imported public keys, other types and `HPKE`
+keys are refused with 400 (an `HPKE` key pair is opened only through
+[`POST /api/crypto/hpke/open`](../hpke.mdx#postCryptoHpkeOpen)).
+
+:::warning Implicit rejection
+As with ML-KEM, a changed ct<sub>M</sub> of the right size is not reported: the reply is 200 with an unrelated `ss`.
+Authenticate what you derive from `ss` before you trust it (for example use it as an AEAD key). A ct<sub>X</sub> that
+is a low-order X25519 point is refused with 406.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scopes `keymgmt:use:<KID>` and `keymgmt:use:<EXT_KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-KEM-768 private key, 32 hex characters (either case; the scope must use the same spelling). An `MLKEM768` key pair generated in the device, without the `HPKE` flag; anything else → 400 after the lookup. |
+| `ext_kid`<Req /> | String | The X25519 private key, 32 hex characters. A `CURVE25519` key pair with the `ECDH` flag; a public key, an `HPKE` key or another type → 400 after the lookup. |
+| `ct`<Req /> | String | X-Wing ciphertext ct<sub>M</sub> ‖ ct<sub>X</sub>, strict base64, decoded exactly 1120 bytes. Missing, not a string, not strict base64 or another length → 400. |
+
+Other body fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "ct": "QLAx9HPdudG0v8kgcTlJg4aue+PIpJb3w+6xGh+7p8jWV1dquiVs3i62OkfDBmuYoD6uR5GL/I/NDHG3YD/Nz2fBzXm0DDPSR9Kyoa0j7aWpl/VhX3ysGWyAUVZ23lihO8Uv4SU2vJehRNxwOWDMXF4+o0MzciL91VrtuiDsdaz0tLmQ1oOYd5sZ0nwc9lpesvhlCAJxhMFZoY6Oh9DTySEsr6LWBctHmuwzD26+6RwqaS8hSWgx4UcGKOlhukM5/PpzPqXGCWsl1HIlI4SxqwmWvXOn10sSjDaeVguAzYLy5SE8g/yt8UaYlrUGUDaBEaB0T63BiFwuPTySCxlPyvL8FI51eB2/RjPFRiK9R6+HFKKK6RkXsYlR+GvTIZUurze/Bt2cFPR8IRBXTl/qYhdkEJficm5y81KBI8TCeB26LIdBnjDOdQ+/l8YP5EH5qcmN8M3BgpiXDak0GmjXwjNB/KKo+bmm201Cda9j/CcRbz+Dg6lrEbWKZ9pG2vMC9Lkya+qbpnqq9qdhe50SrE+ZCr2m7vH9PBm1LoTQuXEwfcsfRp1y2dmQ75bsoeODYtKgXa06KxyV5zdCMRefP1YoqjbrPCiHqE7AVbfXukUgjGeYjmmVOFs+bm+LYIGL0q0WY3dQsC1SrNuzW+U5Uw3inzXgswy/hE8yiZ7UksRwydSdBmkbe2Nml1MQ14G0zhkHlu6sPtoJbHRg8lX8M9GgSn0K84ywtq4n7bwFthb6GB2GiEqti2OhahQsMgtIANfeJTA7SECC2vQnUmGc8LPbGSE0WmOGTMonk2cpwt96cZ3c1rvMVNSf9vhDMuhWy8TAsf04MuCdKRqwP+231xCGLuK+vHdreJ5rEXedMkamTjjXvk3GRkMxh1jdALYD8tWZ24abaseFO5WqpqLSwE7Fq43wOGAaUsFkh41fSALvAdZv0c+KBUtuJuyoBJ3oTTfCPacSColkCKaSfC/NP5HAwwvmULntliCKbjnMMtczxYcBA+aMsh2AYereu+MtGhLhw5s4qeTwhz/IC9jN6sWKRoVt+vJyXJhJYOhoX+qpe6TErQCa6HieXbEcv3QMMfmwK2rCCPpNwH14yWTYXryBMNwtggNkmOf4JIpsf6l08SOLNq5wP/4UsylQgpBvhEwFH6CtEo1BKQCFQDGe5osGz79kiWbRQ0/jmPdvJzL4AJo3AQRhtv3A/h1+QuzgTaJYnA1Bagn+Unr3QZKlOm/qGfNiS//q/D7sy35EY6aJH5LXQt2eNfs6/wV/QgECE1x2UQWNzdh0KMDeydasRLtwK6p1CK/nElFsCdD+6xkmv4+DtSgDbgFvHFDWffhRyvIFR1Pt8xzfdrCVXoAdVRHk9w0r1ggH1e1VnCYGaX9mxZJyOuMxuvno885EpMiZlOa/AnDOFEY4DB/CkjVzZmEOAdwmPMhMmvp2V1Dna7Kr2ktLQ4QSgZFJMh/zRpigbkMPwXYov4322WV6Dj4A+Q=="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "alg": "X-Wing",
+  "ss": "q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4k="
+}
+```
+
+Also returned for a changed ct<sub>M</sub> of the right size, with an unrelated `ss` (implicit rejection).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` or `ext_kid` is missing, not a string or not 32 hex characters.
+- `ct` is missing, not a string, not strict base64 or not exactly 1120 bytes decoded.
+
+Rejected by the operation (audit result FAILED):
+
+- `kid` is not an `MLKEM768` key pair generated in the device, or it has the `HPKE` flag.
+- `ext_kid` is not a `CURVE25519` key pair with the `ECDH` flag (also an `HPKE` X25519 key).
+- One of the keys is a public key only (imported).
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token lacks `keymgmt:use:<kid>` or `keymgmt:use:<ext_kid>` (exact and case-sensitive, as sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with the `kid` or the `ext_kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The decapsulation failed: the ML-KEM-768 decapsulation, the X25519 agreement (for example ct<sub>X</sub> is a
+  low-order point) or the combiner.
+- Out of memory or a key-material error while loading the ML-KEM private key or setting up the X25519 agreement
+  (reported as a failed operation, not as 500).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when a key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the reply, or the reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON) → 400 (`kid` format) → 403 (`kid` scope / role) → 400 (`ext_kid` format) → 403 (`ext_kid` scope) →
+400 (`ct`) → `kid` lookup and type (404 / 409 / 400) → `ext_kid` lookup and type (404 / 409 / 400) → 406
+(decapsulation) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `alg` | String | Always `X-Wing`. |
+| `ss` | String | Shared secret, 32 bytes, base64 (44 characters). Wiped from the device buffers after the reply. |
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_PQC_XWING_DECAPS | LOG_RESULT_OK | 200 (also for an implicitly rejected `ct`); data: the ML-KEM KID `kid` (`ext_kid` is not logged) |
+| LOG_TYPE_CRYPTO_PQC_XWING_DECAPS | LOG_RESULT_FAILED | 400 (key type, `HPKE` flag, public key only), 404, 406, 409 (key storage) |
+| LOG_TYPE_CRYPTO_PQC_XWING_DECAPS | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope of the failing key |
+
+A 500 for the reply allocation is not logged; a 500 while encoding the reply comes after the `OK` entry. 401, 418
+and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [XWING-2. Decapsulate](../../../crypto-flows/post-quantum.mdx#fig-xwing-decaps-1)

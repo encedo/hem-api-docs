@@ -1,278 +1,663 @@
 ---
 title: "Configuration"
-description: "These operations allow the read and update of the device configuration. This section includes Secure Enclave provisioning (on Encedo PPA only and during manufacture only)."
+description: "Read and change the device configuration, bootstrap HTTPS (and the EPA attestation key) on a new device, import a TLS key and certificate, change the user passphrase key, wipe the device, and provision the secure element in the factory (PPA)."
 ---
 
-## Manage device configuration
+This page covers three operations:
 
-<Roles user master ext="Allowed only to call Get configuration." />
+- [`GET /api/system/config`](#getSystemConfig) reads the configuration, the identity keys and the values needed for a passphrase change.
+- [`POST /api/system/config`](#postSystemConfig) has two modes chosen by the device state. On a device that is **not initialised** it is the bootstrap: it gives HTTPS its first key and certificate and, on EPA, derives the attestation key. On an **initialised** device it changes the configuration, imports a TLS key and certificate, returns a TLS CSR, changes the user passphrase key, or wipes the device.
+- [`POST /api/system/config/provisioning`](#postSystemConfigProvisioning) writes the device certificate into the secure element once, in the factory (PPA only).
 
+The device attestation (`GET` / `POST /api/system/config/attestation`) is described on its own page: [Attestation](./attestation.mdx).
 
-Allowed only to call _**Get configuration.**_
+All three operations work over plain HTTP: this is how a new device gets its first TLS certificate, and how a device whose HTTPS cannot start is still reachable. While a software install is in progress or (PPA) the disks are being formatted, all three answer 409 (see [Processing order](../../../preliminary/protocol.md#processing-order)).
 
 ## Get configuration
 
 <Endpoint method="GET" path="/api/system/config" operationId="getSystemConfig" />
 
-<Scope main="system:config" alt={["auth:ext:pair", "logger:get"]} />
+<Roles user master ext />
 
-Read the device configuration data.
+<Scope main="system:config" alt={["logger:get", "auth:ext:pair"]} />
+
+Any one of the three scopes is enough (exact match); any role, including a token of a paired external authenticator. A valid token is needed in every device state, also on a device that is not initialised.
+
+Returns the device configuration, the device identity public keys and two values needed to change the user passphrase key with [`POST /api/system/config`](#postSystemConfig): the session public key `spk` and a fresh `nonce`. Use it to read the current options before changing them, to find the device instance (`instanceid`) and, on PPA, the disk layout (`storage_*`) before you resize the disks.
+
+Every call issues a new time-based `nonce`. It can be used once, within 15 minutes, as `userkey_nonce`. The operation has no failure-state (FLS) check: it also works while the device reports a failure or a remote lock, so it can be used to inspect such a device. Only a remote soft brick is refused (503).
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `system:config`, `logger:get` or `auth:ext:pair` |
 
 #### Response status code
 
 <ResponseCodes>
 <ResponseCode code="200" title="Operation successful">
 
+PPA, initialised:
+
 ```json
 {
-  "iat": 1647381403,
-  "uts": 1647381403,
-  "devid": "2023b758c209269a",
-  "instanceid": "f4980240-da72-13e3-f45c-2ffbde2a1800",
-  "eid": "ff6/rpgprw6OjcPbedIB5LbsxjZqmnf43J1zeK1x82I=",
-  "eid_sign": "T61jY1AgV5XUW++eAcQibRDFOl5KjKwLGdo+U0def8A=",
+  "iat": 1790000000,
+  "uts": 1792900000,
+  "instanceid": "378a463a-70a8-4d52-b199-b20cc4b8833c",
+  "eid": "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs=",
+  "eid_sign": "FgGbp8ddkg5JjxKlt36pUNHKKQQs6W8nU2mM1kVXc2M=",
   "user": "John Doe",
   "email": "john@example.com",
-  "hostname": "example.ence.do",
+  "hostname": "my.ence.do",
   "dnsd": true,
-  "trusted_ts": true,
+  "trusted_ts": false,
   "trusted_backend": true,
-  "allow_keysearch": true,
+  "allow_keysearch": false,
+  "policy": ["raw_ecdh_enabled"],
   "origin": "*",
   "ctx": 0,
-  "http_option_hsts": true,
-  "http_option_dosprot_mode": 1,  
-  "ip": "192.168.11.1/24",
-  "genuine_id": "0123eb561f5ea073ee",
-  "storage_mode": 81,
-  "storage_disk0size": 8388607,
-  "storage_capacity": 120979451,
-  "spk": "fi2bgSQwaGhLkRi016q9saqeTWvrLyU08nM8hJUpTBg=",
-  "nonce": "fOw1YvMYWIqbTfrxgQFzEuvcJozIRqEVKluO9KDza0w="
+  "ip": "192.168.7.1/24",
+  "http_option_hsts": false,
+  "http_option_dosprot_mode": 0,
+  "genuine_id": "0123a5f61c9e2d4bee",
+  "storage_mode": 163,
+  "storage_disk0size": 1000000,
+  "storage_capacity": 15622140,
+  "spk": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "nonce": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0="
 }
 ```
 
-</ResponseCode>
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
-</ResponseCodes>
-
-#### Response data for successful operation
-
-| Value | Type | Description |
-|---|---|---|
-| `allow_keysearch` | Bool | True if an allowed search for a key without authentication. |
-| `ctx` | Number | Instance context id. |
-| `devid` | String | Device unique ID. |
-| `dnsd` | string | True if build-in DNS server is enabled. |
-| `eid` | String | EncedoID, public key of the instance. |
-| `eid_sign` | String | Audit log signing public key. |
-| `email` | String | Email address. |
-| `genuine_id` | String | Secure Enclave serial number (on Encedo PPA only). |
-| `http_option_dosprot_mode` | Number | Timeout (disabled if 0) to finish the HTTP request in 0.5sec multipliers. |
-| `http_option_hsts` | Bool | True enable HSTS HTTP security headers. |
-| `hostname` | String | Hostname, domain name associated with this device. |
-| `iat` | Number | Current timestamp. |
-| `instanceid` | String | Instance unique ID |
-| `ip` | String | IP address associated with this device. |
-| `nonce` | String | Random nonce. |
-| `origin` | String | CORS allowed origins. |
-| `spk` | String | Session public key. |
-| `storage_capacity` | Number | Capacity (in sectors) of embedded microSD card (on Encedo PPA only). |
-| `storage_disk0size` | Number | Capacity (in sectors) of regular Disk 0 (on Encedo PPA only). |
-| `storage_mode` | Number | Dsks 0 default mode and encryption mode of Disk 1 (on Encedo PPA only). |
-| `trusted_backend` | Bool | True is backend is trusted and can control this instance. |
-| `trusted_ts` | Bool | True is backend is a trusted time source. |
-| `user` | String | Username, display name. |
-| `uts` | Number | Last RTC update timestamp. |
-
-## Update configuration
-
-<Endpoint method="POST" path="/api/system/config" operationId="postSystemConfig" />
-
-<Scope main="system:config" />
-
-Change some configuration data, e.g. options, password or update TLS certificate.
-
-#### Headers
-
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
-
-#### Request Body
-
-| Name | Type | Description |
-|---|---|---|
-| `allow_keysearch` | Bool | True if an allowed search for a key without authentication. |
-| `email` | String | Contact email address |
-| `storage_mode` | Number | Disk0 default mode and Disk1 encryption mode (on Encedo PPA only) |
-| `wipeout` | Bool | True to wipe out the device (reset to factory default). |
-| `origin` | String | CORS access control data |
-| `trusted_ts` | Bool | True is backend is a trusted time source. |
-| `trusted_backend` | Bool | True is backend is trusted and can control this instance. |
-| `tls` | String | TLS x509 certificate data (check below) |
-| `user` | String | Username |
-| `userkey` | String | New password public key |
-| `userkey_nonce` | String | New password authentication nonce |
-| `userkey_hmac` | String | New password authentication code |
-| `ctx` | Number | Instance context id. |
-| `dnsd` | Bool | True to enable DNS server |
-| `storage_disk0size` | Number | Disk0 size in sectors (on Encedo PPA only) |
-| `gen_csr` | Bool | True if requesting CSR generation |
-| `http_option_hsts` | Bool | True enable HSTS HTTP security headers |
-| `http_option_dosprot_mode` | Number | Timeout (disabled if 0) to finish the HTTP request in 0.5sec multipliers |
-
-#### Members of the `tls` object
-
-| Name | Type | Description |
-|---|---|---|
-| `emp` | String | (optional) Ephemeral public key (transport key) |
-| `key` | String | (optional) Encrypted private key |
-| `crt` | String | Base64 encoded DER x509 certificate |
-
-#### Response status code
-
-<ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
-
-```json
-{
-  "csr": "MIICATCCAaagAwIBAgIBbTAKBggqhkjOPQQDAjBCMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxGjAYBgNVBAMMEUVuY2VkbyBDdXN0b2R5IENBMB4XDTIwMTAwNTE5MjkzM1oXDTIzMTAwNTE5MjkzM1owQDELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHDAaBgNVBAMMEyMwMTIzZWI1NjFmNWVhMDczZWUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASdUuVLRdTcTd1DSu/6qTdh562q5WsXGEcHBP/gpUvHcU/501HwR2NybMmFQQ7/HgLgCYgaTPE+kvq6Lb0AuRf/o4GOMIGLMA4GA1UdDwEB/wQEAwIHgDAJBgNVHRMEAjAAMB0GA1UdDgQWBBSqAknAzbCHMuji+7pJhSslHyuApTAfBgNVHSMEGDAWgBR5VVeOla0ntTsGycLKHAI2qA58BjAuBgNVHREEJzAloCMGCSsGAQQBg7cnAaAWBBRGRaJpZ1sXy+HKN/vFyusw810N+DAKBggqhkjOPQQDAgNJADBGAiEA7un6HD6upjiPmhCLYMCk3fxNZyx6cZMNWzQV7LozMTMCIQDptL4bvTeMymy5WiGKrFPkDv7f+Nz9x5vop9vZry0N1Q==",
-  "genuine": "qgJJwM2whzLo4vu6SYUrJR8rgKU=.MTY0NzY0MTI4NQ==.MEYCIQCYDC9IDlnGlkBI7/1YPMSIC/31nfiFUISpWEb3Pw5vAgIhAPIcyOufL4MQPwl/dUpM4W8gi+IECx9i9m1LcSHo8Bqo",
-  "updated": true,
-  "reboot_required": true
-}
-```
+On EPA the reply has the same fields without `genuine_id`, `storage_mode`, `storage_disk0size` and `storage_capacity`.
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Malformed request headers">
+
+- A folded (continued) header line, or an `Origin` header longer than 256 characters. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No bearer token (required in every device state).
+- The token sent is invalid, expired or longer than 2048 characters.
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has none of the scopes `system:config`, `logger:get`, `auth:ext:pair`. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/system/config`.
+
+</ResponseCode>
+<ResponseCode code="409" title="Device busy">
+
+- A software install is in progress, or (PPA) the disks are being formatted. Checked before the token. Retry when it has finished.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The reply could not be built (out of memory), or the `nonce` could not be generated.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (busy) → 401 (no token) → 403 (scope) → reply.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `csr` | String | Requested x509 CSR, base64 encoded DER file. |
-| `genuine` | String | Attestation data. |
-| `reboot_required` | Bool | True if a reboot is required for changes to take effect. |
-| `updated` | Bool | True is configuration have been changed. |
+| `iat` | Integer | Unix time of the device initialisation; 0 = not initialised |
+| `uts` | Integer | Unix time of the last configuration update (save) |
+| `instanceid` | String | Device instance ID, UUID v4 format, derived from the device key. Present only on an initialised device (when it can be generated). It identifies the device; the former `devid` was removed |
+| `eid` | String | Device X25519 identity public key, base64 (32 B) |
+| `eid_sign` | String | Device Ed25519 identity public key, base64 (32 B) |
+| `user` | String | User name, up to 63 characters |
+| `email` | String | User e-mail, up to 63 characters |
+| `hostname` | String | Device host name, up to 55 characters. Read-only here: it is set at the [initialisation](../authorization/initialisation.mdx#postAuthInit) (EPA: also by the bootstrap `tls.hostname`) |
+| `dnsd` | Boolean | On-device DNS server enabled. Always reported; settable on PPA only |
+| `trusted_ts` | Boolean | Trusted time: when `true`, a local login does not set the clock (only a [check-in](./checkin.mdx#postSystemCheckin) does), and `GET` / `POST /api/auth/token` answer 403 while the clock is not set |
+| `trusted_backend` | Boolean | Remote actions (lock, wipe, soft brick) from the [check-in](./checkin.mdx#postSystemCheckin) backend are allowed |
+| `allow_keysearch` | Boolean | `true`: [`POST /api/keymgmt/search`](../key-management/search-a-key.mdx#postKeymgmtSearch) may be called without a token for a `^` prefix pattern of at least 6 decoded bytes (no public keys returned). Searches with a token are not affected |
+| `policy` | Array | Device policies set once at the initialisation: any of `raw_ecdh_enabled`, `pubkey_in_search`, `pubkey_in_list`; `[]` = none. Read-only |
+| `origin` | String | CORS allow-list, up to 127 characters: space-separated `*`, `*.domain` or `host[:port]` entries (see [CORS](../../../preliminary/protocol.md#cors)) |
+| `ctx` | Integer | Context value stored in the configuration (uint32) |
+| `ip` | String | Device address and prefix length, `a.b.c.d/<prefix>`. Read-only |
+| `http_option_hsts` | Boolean | `Strict-Transport-Security` header on HTTPS replies (factory default off) |
+| `http_option_dosprot_mode` | Integer | DoS protection: 0 = off, 1..4 = the request headers must arrive within 1..4 s (factory default 2). Independent of it, the request line and headers always have at most 15 s |
+| `genuine_id` | String | PPA only: secure element serial number, 18 hex characters (9 B). Present when it can be read |
+| `storage_mode` | Integer | PPA only: disk modes, see [Possible `storage_mode` values](#possible-storage_mode-values) |
+| `storage_disk0size` | Integer | PPA only: size of the plain disk (Disk0) in sectors |
+| `storage_capacity` | Integer | PPA only: total sectors of both disks minus 2; the largest valid `storage_disk0size` is this value + 1. While the SD card is not mapped (early after power-up, or a card that failed to initialise) the value is 4294967294 and every `storage_disk0size` is refused |
+| `spk` | String | Session X25519 public key, base64 (32 B), new at every power-up. Used to build `userkey_hmac` |
+| `nonce` | String | Fresh time-based nonce, base64 (32 B). Send it as `userkey_nonce` within 15 minutes; single use |
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CONFIG_UPDATED | LOG_RESULT_OK | 200 |
-| LOG_TYPE_CONFIG_UPDATED | LOG_RESULT_FAILED | 406 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403, data `system:config` |
 
-## Get device attestation data
-
-:::info
-This endpoint is available only on Encedo PPA.
+:::note Changed in 1.3
+- `devid` was removed (1.3.0); use `instanceid`. `policy` was added (1.3.0).
+- `http_option_dosprot_mode` is a time limit of 1..4 s (it was described as a multiple of 0.5 s); the factory default is 2 s (1.3.0; was off).
+- 1.3.1: 409 while software is installed or the disks are formatted (before, the configuration was served); a `nonce` that cannot be generated is a 500; the request line and headers always have at most 15 s (before, only DoS protection modes 1..4 limited them).
 :::
 
-:::info
-This endpoint is ignoring access `scope`, effectively any `scope` value is allowed as long as the `JWT_TOKEN` is valid.
-:::
+## Update configuration
 
-:::info
-`The Authorization` header is not required on fresh, not personalised devices.
-:::
+<Endpoint method="POST" path="/api/system/config" operationId="postSystemConfig" />
 
-## Device attestation
+<Roles user master ext={false} />
 
-<Endpoint method="GET" path="/api/system/config/attestation" operationId="getConfigAttestation" />
+<Scope main="system:config" />
 
-Obtain device attestation data, which serves as proof of genuineness.
+On an initialised device: exact scope `system:config`, role User or Master; a token of a paired external authenticator is refused (403). On a device that is not initialised no token and no scope are needed (a token that is sent must still be valid).
+
+The operation has two modes, selected by the device state ([`GET /api/system/status`](./version-and-status.mdx#getSystemStatus) tells whether the device is initialised):
+
+- **Not initialised - bootstrap.** Starts HTTPS with a first key and certificate (`tls`) and, on EPA, derives the attestation key (`att`). See [Bootstrap](#bootstrap-not-initialised).
+- **Initialised - configuration change.** Every field is optional: send only what you want to change. Besides the plain options it imports a TLS key and certificate (`tls`), returns a CSR for the stored TLS key (`gen_csr`), changes the user passphrase key (`userkey`, `userkey_hmac`, `userkey_nonce`) or wipes the device (`wipeout`). See [Configuration change](#configuration-change-initialised).
+
+The operation has no failure-state (FLS) check: it also works while the device reports a failure or a remote lock, and a `wipeout` is the way out of a lasting failure state. Only a remote soft brick is refused (503).
 
 #### Headers
 
-| Name          | Type   | Description       |
-| ------------- | ------ | ----------------- |
-| Authorization | String | Bearer JWT\_TOKEN |
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN. Required on an initialised device (scope `system:config`, role User or Master); not needed for the bootstrap |
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 (EPA: 400 / 413) |
+
+#### Request Body
+
+The body is one JSON object of at most 7300 B (see [Request limits](../../../preliminary/protocol.md#request-limits)). Unknown fields are ignored. Binary values are standard base64 with padding, strict (see [Encoding](../../../preliminary/protocol.md#encoding)).
+
+| Name | Type | Description |
+|---|---|---|
+| `tls` | Object | Both modes. Not initialised: startup TLS key and certificate for HTTPS (PPA: required; EPA: `tls` and / or `att`), see [Bootstrap](#bootstrap-not-initialised). Initialised: TLS key and certificate import, or a certificate alone, see [TLS import](#tls-import). Members in [Members of `tls`](#members-of-tls) |
+| `att` | Object | EPA, not initialised only: derive the EPA attestation key. Members in [Members of `att`](#members-of-att). Ignored on PPA |
+| `wipeout` | Boolean | Initialised. `true` or the string `"factory"`: wipe the device and reboot, see [Wipe the device](#wipe-the-device). All other fields are then ignored (`policy` excepted: 400, no wipe). `false` or another string: 400. Any other JSON type is ignored |
+| `policy` | Array | Not settable: the device policy is set once at the initialisation. Present (any value): 400, nothing of the request is applied |
+| `user` | String | User name, 1..63 printable ASCII characters (0x20..0x7E) |
+| `email` | String | User e-mail, 1..63 printable ASCII characters (not checked as an address). Used in the `gen_csr` subject |
+| `origin` | String | CORS allow-list, 1..127 printable ASCII characters: space-separated entries `*` (any origin), `*.domain` (exactly one extra label before `.domain`; an origin port matches only when the entry carries the same port) or an exact `host[:port]`. The entries are not validated. Applies from the next request after the save |
+| `trusted_ts` | Boolean | Trusted time. `true`: `GET` / `POST /api/auth/token` answer 403 while the clock is not set, and a local login does not set the clock - only a check-in does |
+| `trusted_backend` | Boolean | Allow the remote actions `L` (lock), `W` (wipe) and `B` (soft brick) of [`POST /api/system/checkin`](./checkin.mdx#postSystemCheckin) |
+| `allow_keysearch` | Boolean | Allow the anonymous `^` prefix search of [`POST /api/keymgmt/search`](../key-management/search-a-key.mdx#postKeymgmtSearch) (at least 6 decoded bytes, no `Authorization` header). Searches with a token are not affected |
+| `ctx` | Number | Context value, stored as uint32: the integer part is used, a negative value wraps, no range check |
+| `http_option_hsts` | Boolean | Send `Strict-Transport-Security: max-age=15552000` on HTTPS replies |
+| `http_option_dosprot_mode` | Number | DoS protection: 0 = off, 1..4 = the request headers must arrive within 1..4 s. The number is truncated toward zero (4.7 = 4); an integer part outside 0..4 is not applied |
+| `userkey` | String | New user passphrase X25519 public key, base64 (32 B). Only together with `userkey_hmac` and `userkey_nonce`; when one or two of the three are missing, all three are ignored. Must be a valid X25519 public key. See [Change the user passphrase](#change-the-user-passphrase) |
+| `userkey_hmac` | String | Proof for the new key, base64 (32 B): HMAC-SHA256 over the 32 nonce bytes; the HMAC key depends on the role of the token, see [Change the user passphrase](#change-the-user-passphrase) |
+| `userkey_nonce` | String | The `nonce` of [`GET /api/system/config`](#getSystemConfig), base64 (32 B), at most 15 minutes old, single use. It is used up by this request even when the proof fails |
+| `dnsd` | Boolean | PPA only (ignored on EPA): enable the on-device DNS server |
+| `storage_mode` | Integer | PPA only (ignored on EPA): Disk0 mode and Disk1 encryption, see [Possible `storage_mode` values](#possible-storage_mode-values). A change of the Disk1 encryption re-formats both disks |
+| `storage_disk0size` | Integer | PPA only (ignored on EPA): plain disk (Disk0) size in sectors, 1 .. `storage_capacity` + 1 (from [`GET /api/system/config`](#getSystemConfig)). A change re-formats both disks |
+| `gen_csr` | Boolean | `true`: return a CSR for the stored TLS private key and a device `genuine` token, see [CSR for the TLS key](#csr-for-the-tls-key). Ignored when the same request imports TLS material, and when not exactly `true` |
+| `hostname` | String | Not settable: ignored |
+| `ip` | String | Not settable: ignored |
+
+#### Members of `tls`
+
+Initialised device (key and certificate, or certificate only), and the PPA bootstrap (key and certificate):
+
+| Name | Type | Description |
+|---|---|---|
+| `emp` | String | Ephemeral P-256 public key (SubjectPublicKeyInfo DER), base64, at most 128 B decoded. Present = key and certificate mode; absent = certificate-only mode (initialised device only). **PPA only** |
+| `key` | String | Required with `emp`. Exactly 113 characters: base64 of the 16 B IV (24 characters), `.`, base64 of the 64 B ciphertext (88 characters). The encrypted TLS private key, see [TLS import](#tls-import) |
+| `crt`<Req /> | String | Certificate or chain, base64 DER. The first certificate must be issued for the device host name and match the private key. With `crt` alone up to about 5460 B of DER fit the 7300 B body limit, less together with `emp` and `key` |
+
+EPA bootstrap (device not initialised):
+
+| Name | Type | Description |
+|---|---|---|
+| `hostname` | String | Optional. 1..55 printable ASCII characters: sets the device host name before the certificate check. An invalid value is ignored (the current name is kept) |
+| `pkey` | String | TLS private key, plain (unencrypted) DER, base64, at most 128 B decoded |
+| `crt` | String | Certificate or chain, base64 DER, issued for the host name and matching `pkey`. Up to about 5460 B of DER fit the body limit (less with `att` in the same request) |
+
+#### Members of `att`
+
+EPA, device not initialised only:
+
+| Name | Type | Description |
+|---|---|---|
+| `seed`<Req /> | String | EPA module seed, base64, exactly 32 B decoded |
+| `epoch`<Req /> | Integer | 0..65535. Selects another key for the same seed (re-keying after a compromise). A fraction or a value out of range: 400 |
+| `crt` | String | Optional. The HEM attestation certificate of the key derived from `seed` and `epoch` (made at the production ceremony), base64 DER, 1..2048 B decoded |
+
+#### Possible `storage_mode` values
+
+The value combines the Disk0 (plain disk) mode, low nibble, and the Disk1 (encrypted disk) cipher, high nibble.
+
+| Value | Description |
+|---|---|
+| 80 | `0x50`: Disk0 hidden, Disk1 AES-CTR |
+| 81 | `0x51`: Disk0 read-only, Disk1 AES-CTR |
+| 83 | `0x53`: Disk0 writable, Disk1 AES-CTR |
+| 160 | `0xA0`: Disk0 hidden, Disk1 AES-XTS |
+| 161 | `0xA1`: Disk0 read-only, Disk1 AES-XTS |
+| 163 | `0xA3`: Disk0 writable, Disk1 AES-XTS |
+
+#### Possible `wipeout` values
+
+| Value | Description |
+|---|---|
+| true | Wipe the configuration and all keys, then reboot |
+| "factory" | The same and, on PPA, format the whole internal disk too (the management web application must be uploaded again). On EPA the same as `true` |
+
+### Bootstrap (not initialised) {/* #bootstrap-not-initialised */}
+
+A new or wiped device has no TLS key in its key storage, so its HTTPS server has nothing to start with. The bootstrap gives it a startup key and certificate over plain HTTP, before [`POST /api/auth/init`](../authorization/initialisation.mdx#postAuthInit). The request is checked first; nothing is started when it is refused. `tls` and (EPA) `att` are each accepted **once per power-up**: a second one gives 409 until the device is restarted, and a startup TLS that failed also needs a power cycle.
+
+**PPA.** `tls` is required (406 without it); here only its presence is checked. The device stores the request body on its internal disk and starts the HTTPS server if it is not running. The HTTPS server reads `tls.emp`, `tls.key` and `tls.crt` (the format of the key and certificate import below; `emp` and `key` are required, there is no certificate-only mode in the bootstrap), checks the certificate against the device host name and the decrypted key, and loads both into the TLS context only, not into the key storage. If HTTPS is already running (for example started at power-up from an earlier bootstrap), the new material is used at the next power-up. A certificate renewed by a [check-in](./checkin.mdx#postSystemCheckin) or imported alone (certificate only) is preferred over `tls.crt`. The reply is 200 with an empty body. `att` is ignored.
+
+**EPA.** `tls` and / or `att` (406 when neither is present).
+
+- `tls` (object): the device starts the HTTPS server with it if HTTPS is not running yet. It sets the host name from `tls.hostname` (when valid), checks `tls.crt` against the host name and `tls.pkey`, and loads both into the TLS context only. Errors at this stage are not reported, because the HTTP reply has already been sent: HTTPS simply does not start (`https` is `false` in [`GET /api/system/status`](./version-and-status.mdx#getSystemStatus)). When HTTPS is already running, `tls` is counted as accepted for this power-up but its content is not used. A request with `att` only does not start HTTPS.
+- `att` (object): the device derives its EPA attestation key, a deterministic P-256 key per chip and module: `d` = HKDF-SHA512 (IKM = `seed`, salt = a chip-specific value, info = `"encedo-epa-att:v1:<slot>:<epoch>"`, 40 B) reduced to 1 ≤ `d` &lt; n (FIPS 186-5 A.2.1). The same seed, chip, slot and epoch always give the same key. The key stays in RAM until [`POST /api/auth/init`](../authorization/initialisation.mdx#postAuthInit) stores it in the key storage (label `EPA Attestation`, read-only, not usable through the crypto API); a restart before the initialisation needs a new bootstrap. On EPA it signs the [attestation](./attestation.mdx#getSystemConfigAttestation). The reply carries `att.csr`, a CSR for this key (subject `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`, no SAN; never usable as a TLS CSR).
+- `att.crt` (optional): the HEM attestation certificate of this key. Its public key is compared with the derived key (the signature and the chain are not checked) and the reply adds `match`. `match: true`: the certificate is kept and stored with the key at the initialisation; until then the attestation returns it from RAM. `match: false`: the certificate is dropped and the key is kept (`att` counts as accepted, so a corrected certificate needs a power cycle). A `crt` that is not a certificate gives 400 and nothing is accepted (`att` may be sent again).
+- The seed, the intermediate values and the request buffer are wiped after use.
+
+Example (EPA, startup TLS and attestation key):
+
+```json
+{
+  "tls": {
+    "hostname": "epa117.cloud.ence.do",
+    "pkey": "MDECAQEEIC+07yTXhNtVBzv1OUYCzMWJVMvhAuwSKViVHu5XgDg4oAoGCCqGSM49AwEH",
+    "crt": "MIICLTCCAdOgAwIBAgIQcW17HZiVobbmgzAlvDYGQTAKBggqhkjOPQQDAjA+MQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxFjAUBgNVBAMMDUVuY2VkbyBUTFMgQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMjcxMTAxMDAwMDAwWjBZMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxEjAQBgNVBAsMCUVuY2Vkb0tleTEdMBsGA1UEAwwUZXBhMTE3LmNsb3VkLmVuY2UuZG8wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAARUCl41UhOXyWe0MMd/HRRCxqtDSXHQxOo+7GJOpJF3ZOFQE83v94SxxEGGxIKP/pwyR8BlUNp/Hboc7x417jkzo4GXMIGUMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFMcoC8u0PUtlCHmzjLYWsqUSjNx6MB8GA1UdIwQYMBaAFGPsRYdTwf9cSkkWhAbmHd35z+dtMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAfBgNVHREEGDAWghRlcGExMTcuY2xvdWQuZW5jZS5kbzAKBggqhkjOPQQDAgNIADBFAiA8XKT9B0Dg1OF0gctKuKEC9q5gu7rqSMJSgzifgiKyJQIhANcHV0zxbGvJX7C04vA8Xtvp47ASMBwnPkFB/VI35C7N"
+  },
+  "att": {
+    "seed": "3q2+7wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "epoch": 0,
+    "crt": "MIIB8DCCAZegAwIBAgIQRZwZzrRO71z8JFwL8VATBTAKBggqhkjOPQQDAjBKMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxIjAgBgNVBAMMGUVuY2VkbyBIRU0gQXR0ZXN0YXRpb24gQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMzYxMTAxMDAwMDAwWjBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH0JlVdmlMOJzGGXyjYDBeMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFNOe7AQ29uqNV9/QGAv22+mXusQDMB8GA1UdIwQYMBaAFFH83XDGuXu6y4WCgbOdXGZtD/gkMA4GA1UdDwEB/wQEAwIHgDAKBggqhkjOPQQDAgNHADBEAiAawtRZ3OVvsOK3pZkVWXI4zhaPvdIKWNovYhrpd+ZU6gIgcCUDkFFwLPjWhlpzspQlGdS1gJengGuiQCxq6+saZa0="
+  }
+}
+```
+
+### Configuration change (initialised) {/* #configuration-change-initialised */}
+
+Send only the fields you want to change. Each field is validated into a copy of the configuration; a field with the wrong JSON type or an invalid value is not applied ("validator failed"), and the others still are. Exceptions that reject the whole request: `policy` (any value) and a `tls` that is not fully imported.
+
+**Save rule.** The copy is written to flash only when it differs from the current configuration. If anything changed, or a TLS key / certificate was imported, the reply is 200 `"updated": true` - **even when another field failed validation**; the failed field is not reported, so read the configuration back with [`GET /api/system/config`](#getSystemConfig) when it matters. If nothing changed, the reply is 200 `{"updated":false}`, or 400 with the same body when a field failed validation. A save sets `uts` to the current time. If another `POST /api/system/config` saved the configuration after this request read it, nothing is written and the reply is 409 `{"updated":false}`: repeat the request.
+
+Every save first writes a copy of the configuration into a reserved flash area, then erases and writes the configuration itself. A power loss during the save no longer loses the configuration (and with it the device key, the key storage and the encrypted disk): at the next boot it is restored from the copy (event `CONFIG_RESTORED`).
+
+:::warning
+A change of `storage_disk0size`, or of the Disk1 cipher in `storage_mode`, re-formats **both** disks after the save: all data on the disks is lost (PPA).
+:::
+
+#### TLS import {/* #tls-import */}
+
+`tls` installs the certificate (and optionally the private key) of the HTTPS server. It is processed after the other fields; when any part of it is not fully imported the whole request is refused (400 or 500, empty body) and nothing else is saved. Two modes:
+
+- **Key and certificate** (`emp` present; **PPA only**: the key agreement (ECDH) runs on the secure element, which EPA does not use). `key` is decrypted, the certificate is checked, and both are stored in the key storage as `DNS:<hostname>` (labels `TLS PrivateKey` / `TLS Certificate`). Both new records are saved first; the previous pair is deleted only when both are stored. If the certificate cannot be saved, the new key is deleted again and the previous pair stays.
+- **Certificate only** (`emp` absent). The certificate is checked against the TLS private key already stored as `DNS:<hostname>` (EPA: generated at the initialisation; it is also the key behind `gen_csr`) and replaces the stored certificate. Without a stored key: 400. This is the usual way to renew the certificate: `gen_csr`, have the CSR signed, import the certificate.
+
+Certificate check (both modes): the first certificate of the chain must parse, be issued for the device host name (SAN DNS, or the CN when there is no SAN DNS; a wildcard only as the whole left-most label, for example `*.cloud.ence.do`) and match the private key. A key or certificate identical to the stored one counts as imported. After an import the reply has `"updated": true` and `"reboot_required": true`: the HTTPS server uses the new certificate after a [reboot](./reboot.mdx#getSystemReboot). On PPA the imported key and certificate also become the startup TLS of the device, so HTTPS starts with them after a `wipeout: true`.
+
+How to build `emp` and `key` (the private key never travels in clear):
+
+1. Read the device certificate `crt` with [`GET /api/system/config/attestation`](./attestation.mdx#getSystemConfigAttestation); its public key is the device key in the secure element.
+2. Generate an ephemeral P-256 key pair. `emp` = base64 of its public key as SubjectPublicKeyInfo DER.
+3. Compute the ECDH shared secret of the ephemeral private key and the device public key (32 B, the x-coordinate). It is the AES-256 key.
+4. Encode the TLS private key (P-256) as SEC1 `ECPrivateKey` DER **with** the curve OID and **without** the public key (51 B, for example `openssl ec -no_public -outform DER`); PKCS#8, or SEC1 with the public key, does not fit.
+5. Encrypt it with AES-256-CBC, a random 16 B IV and PKCS#7 padding (64 B ciphertext). `key` = base64(IV) + `.` + base64(ciphertext), 113 characters.
+
+Example (certificate only):
+
+```json
+{
+  "tls": {
+    "crt": "MIICGTCCAb+gAwIBAgIQdm/AL7kdeD6Msp2QNFe+szAKBggqhkjOPQQDAjA+MQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxFjAUBgNVBAMMDUVuY2VkbyBUTFMgQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMjcxMTAxMDAwMDAwWjBPMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxEjAQBgNVBAsMCUVuY2Vkb0tleTETMBEGA1UEAwwKbXkuZW5jZS5kbzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABN2KGy/FpWZ/qdbJigJBSNmHm0mXQJequJ4LVwVkrvoswerAhomZNoP9Qtg++eZili8o+rLORfkUYeew5XeJ9ECjgY0wgYowDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQUP2IhJ1Lqj8V8kd/mIQ/9+u7HDVUwHwYDVR0jBBgwFoAUY+xFh1PB/1xKSRaEBuYd3fnP520wDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBUGA1UdEQQOMAyCCm15LmVuY2UuZG8wCgYIKoZIzj0EAwIDSAAwRQIhAIj47oV4Pvt0wZfhkLSACUM7+ro95DRzXg2q9ntyEkDpAiBRdFy25zkgRNGyf4ueTNfVqncn7Z5YAZmQ/LX3qGTzkg=="
+  }
+}
+```
+
+Example (PPA, key and certificate; also the format of the PPA bootstrap):
+
+```json
+{
+  "tls": {
+    "emp": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEa7CzI95SeJbW36RuCbwQID/B50IsZ3UwlqDlX7JtyNVhDIPrbx51ggO66/JqYCpp0AeeQFNlJhha+OS3DkK+Rw==",
+    "key": "bCjjG/jR7u9trOm20XVbZA==.K4AgGs2exN/zGmL4VcP+T0EktyajGuaYA7QztObVy7iDWllRQ1qwO/w2ZBDgf/MNpNvQJUOsy76QB5foxaPaPw==",
+    "crt": "MIICGTCCAb+gAwIBAgIQdm/AL7kdeD6Msp2QNFe+szAKBggqhkjOPQQDAjA+MQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxFjAUBgNVBAMMDUVuY2VkbyBUTFMgQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMjcxMTAxMDAwMDAwWjBPMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxEjAQBgNVBAsMCUVuY2Vkb0tleTETMBEGA1UEAwwKbXkuZW5jZS5kbzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABN2KGy/FpWZ/qdbJigJBSNmHm0mXQJequJ4LVwVkrvoswerAhomZNoP9Qtg++eZili8o+rLORfkUYeew5XeJ9ECjgY0wgYowDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQUP2IhJ1Lqj8V8kd/mIQ/9+u7HDVUwHwYDVR0jBBgwFoAUY+xFh1PB/1xKSRaEBuYd3fnP520wDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBUGA1UdEQQOMAyCCm15LmVuY2UuZG8wCgYIKoZIzj0EAwIDSAAwRQIhAIj47oV4Pvt0wZfhkLSACUM7+ro95DRzXg2q9ntyEkDpAiBRdFy25zkgRNGyf4ueTNfVqncn7Z5YAZmQ/LX3qGTzkg=="
+  }
+}
+```
+
+#### CSR for the TLS key {/* #csr-for-the-tls-key */}
+
+With `"gen_csr": true` (and no TLS import in the same request) the reply carries `csr`, a PKCS#10 v1 CSR for the stored TLS key `DNS:<hostname>`: subject `C=UK, O=Encedo Limited, OU=EncedoKey, CN=<hostname>, emailAddress=<email>` (the e-mail after this request), SAN `DNS:<hostname>`, subjectKeyIdentifier, SHA256withECDSA. Next to it, `genuine` is a fresh [device attestation token](../../crypto-flows/attestation.mdx#annex-attest-get) (`<SKID>.<TS>.<SIG>`, as in [GEN-1](../../crypto-flows/attestation.mdx#fig-attest-get-1); PPA: signed by the secure element, EPA: by the EPA attestation key, absent without it), so the certificate authority can check that the CSR comes from a genuine device. Without a stored TLS key, or when the CSR cannot be made, the reply simply has no `csr` (no error). `gen_csr` changes nothing: alone it gives `{"csr": …, "genuine": …, "updated": false}`.
+
+#### Change the user passphrase {/* #change-the-user-passphrase */}
+
+The user passphrase is represented on the device by an X25519 public key generated deterministically from the passphrase (as `userkey` at the initialisation). To change it, prove the new key and, with a User token, the current one:
+
+1. `GET /api/system/config` → `spk` and `nonce`.
+2. Derive the new user key pair from the new passphrase (and, with a User token, the current key pair from the current passphrase).
+3. HMAC key: with a **User** token (`sub` `U`) X25519(new private key, `spk`) ‖ X25519(current private key, `spk`), 64 B - the current passphrase is proven too, so a stolen token alone cannot change it. With a **Master** token (`sub` `M`, recovery of a forgotten user passphrase) X25519(new private key, `spk`), 32 B.
+4. Send `userkey` = new public key, `userkey_hmac` = HMAC-SHA256(HMAC key, the 32 nonce bytes), `userkey_nonce` = `nonce`.
+
+A proof that does not check out (wrong HMAC, an expired, unknown or used nonce, or a `userkey` that is not a valid X25519 public key) leaves the key unchanged and counts as a failed field: 400 `{"updated":false}` when nothing else in the request changed. The nonce is used up either way: get a new one before you retry.
+
+```json
+{
+  "userkey": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "userkey_hmac": "ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73sk=",
+  "userkey_nonce": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0="
+}
+```
+
+#### Wipe the device {/* #wipe-the-device */}
+
+`{"wipeout": true}` erases the configuration (with its flash copy) and all keys, and reboots the device; it is then a new device that needs a bootstrap and an [initialisation](../authorization/initialisation.mdx#postAuthInit). The reply is 200 with an empty body (connection closed); the wipe starts 2 s later. On PPA the folders of installed applications and certificates are emptied, while the startup TLS files of the device domain and the management web application stay, so HTTPS starts again after the wipe. For a change of owner with an own domain use `"factory"`, which formats the whole internal disk (the web application must then be uploaded again). On EPA both values do the same. All other fields of the request are ignored, `policy` excepted (400, no wipe). The wipe works in a failure state as well, and it is the recovery for a device whose key storage cannot be read after the upgrade to 1.3.1 (see [What's new](../../../preliminary/whats-new.md)). No audit event is written.
+
+:::danger
+`wipeout` destroys every key on the device immediately and cannot be undone.
+:::
+
+Example (change names, CORS and options):
+
+```json
+{
+  "user": "John Doe",
+  "email": "john@example.com",
+  "origin": "app.example.com *.ence.do",
+  "trusted_ts": true,
+  "allow_keysearch": false,
+  "http_option_hsts": true,
+  "http_option_dosprot_mode": 2
+}
+```
 
 #### Response status code
 
 <ResponseCodes>
 <ResponseCode code="200" title="Operation successful">
 
+Initialised, configuration saved or TLS material imported:
+
 ```json
 {
-  "crt": "MIICATCCAaagAwIBAgIBbTAKBggqhkjOPQQDAjBCMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxGjAYBgNVBAMMEUVuY2VkbyBDdXN0b2R5IENBMB4XDTIwMTAwNTE5MjkzM1oXDTIzMTAwNTE5MjkzM1owQDELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHDAaBgNVBAMMEyMwMTIzZWI1NjFmNWVhMDczZWUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASdUuVLRdTcTd1DSu/6qTdh562q5WsXGEcHBP/gpUvHcU/501HwR2NybMmFQQ7/HgLgCYgaTPE+kvq6Lb0AuRf/o4GOMIGLMA4GA1UdDwEB/wQEAwIHgDAJBgNVHRMEAjAAMB0GA1UdDgQWBBSqAknAzbCHMuji+7pJhSslHyuApTAfBgNVHSMEGDAWgBR5VVeOla0ntTsGycLKHAI2qA58BjAuBgNVHREEJzAloCMGCSsGAQQBg7cnAaAWBBRGRaJpZ1sXy+HKN/vFyusw810N+DAKBggqhkjOPQQDAgNJADBGAiEA7un6HD6upjiPmhCLYMCk3fxNZyx6cZMNWzQV7LozMTMCIQDptL4bvTeMymy5WiGKrFPkDv7f+Nz9x5vop9vZry0N1Q==",
-  "genuine": "qgJJwM2whzLo4vu6SYUrJR8rgKU=.MTY0NzY0MTI4NQ==.MEYCIQCYDC9IDlnGlkBI7/1YPMSIC/31nfiFUISpWEb3Pw5vAgIhAPIcyOufL4MQPwl/dUpM4W8gi+IECx9i9m1LcSHo8Bqo"
+  "updated": true,
+  "reboot_required": true
 }
 ```
 
+Initialised, nothing changed: `{"updated": false}`. With `gen_csr`:
+
+```json
+{
+  "csr": "MIIBcjCCARkCAQAwcDELMAkGA1UEBhMCVUsxFzAVBgNVBAoMDkVuY2VkbyBMaW1pdGVkMRIwEAYDVQQLDAlFbmNlZG9LZXkxEzARBgNVBAMMCm15LmVuY2UuZG8xHzAdBgkqhkiG9w0BCQEWEGpvaG5AZXhhbXBsZS5jb20wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATdihsvxaVmf6nWyYoCQUjZh5tJl0CXqrieC1cFZK76LMHqwIaJmTaD/ULYPvnmYpYvKPqyzkX5FGHnsOV3ifRAoEcwRQYJKoZIhvcNAQkOMTgwNjAVBgNVHREEDjAMggpteS5lbmNlLmRvMB0GA1UdDgQWBBQ/YiEnUuqPxXyR3+YhD/367scNVTAKBggqhkjOPQQDAgNHADBEAiA7HVQQpgJWC5KcCF918CZQtycLt7DlTpG2I2kePX3fdwIgD/hh1vTAioKQ3R8/8E/q3Y+6U+5kZ7Uu9czVm5pa68Y=",
+  "genuine": "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ==",
+  "updated": false
+}
+```
+
+Not initialised, EPA with `att` (and `att.crt`):
+
+```json
+{
+  "att": {
+    "csr": "MIIBNDCB2wIBADBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH0JlVdmlMOJzGGXygMDAuBgkqhkiG9w0BCQ4xITAfMB0GA1UdDgQWBBTTnuwENvbqjVff0BgL9tvpl7rEAzAKBggqhkjOPQQDAgNIADBFAiEA2nsqTNHrWifu04JrEet84YZ19QocWriQkDhkABsXy1cCIEt/PNwvpTaWf6Q74mJakhoahxm+rHztyyWT+BS/bdz+",
+    "match": true
+  }
+}
+```
+
+Empty body: `wipeout` (connection closed, the device wipes and reboots 2 s later); the PPA bootstrap; the EPA bootstrap with `tls` only.
+
 </ResponseCode>
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Not initialised (empty body):
+
+- The body is not JSON.
+- EPA: `tls` or `att` is not an object; `att.seed` is not base64 of exactly 32 B; `att.epoch` is not an integer 0..65535; `att.crt` is not a string, not base64, empty, over 2048 B decoded or not a certificate (nothing is accepted).
+
+Initialised:
+
+- The body is not JSON, or `policy` is present (nothing applied). Empty body.
+- `wipeout` is `false` or a string other than `"factory"`. Empty body.
+- TLS import failed (empty body, nothing saved): `tls` not an object; `emp` not base64, over 128 B or not a P-256 public key; `key` missing, not 113 characters, without `.`, bad base64, IV not 16 B, ciphertext not whole blocks, decryption or padding failed; `crt` missing, not base64 or not a certificate; certificate for another host name or not matching the private key; certificate only without a stored TLS key.
+- A field failed validation (including a failed passphrase proof) and nothing else changed. Body `{"updated":false}` (plus `csr` / `genuine` with `gen_csr`).
+
+Request framing (both modes): bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters (connection closed); a JSON body with more than 128 structural tokens; a non-JSON (upload) POST with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- Initialised device and no bearer token.
+- A token was sent and it is invalid, expired or longer than 2048 characters (both modes).
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- Initialised device: the token has no `system:config` scope, or it is not a User or Master token (for example a paired external authenticator).
+- PPA, initialised device: a non-JSON (upload) POST whose token has neither the `system:upgrade` nor the `system:config` scope. Send `Content-Type: application/json`.
+
+The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path (exact route).
+- PPA: a non-JSON POST (treated as an upload) that passed the upload checks; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Not initialised: PPA without `tls`; EPA with neither `tls` nor `att`. Empty body.
+- Initialised: the new configuration could not be written to flash (write failed, or the erase failed twice). Body `{"updated":false}` (`reboot_required: true` added when a TLS import of the same request succeeded; `csr` / `genuine` with `gen_csr`). The running configuration is unchanged, but the next restart may bring the new values in force from the flash copy: read the configuration back after a restart, or repeat the request.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress, or (PPA) the disks are being formatted (both modes, checked before the token). Empty body.
+- Not initialised: `tls` (or, on EPA, `att`) was already accepted since the power-up. Restart the device to bootstrap again. Empty body.
+- Initialised: another `POST /api/system/config` saved the configuration after this request read it; nothing was written (TLS material imported by this request stays stored). Body `{"updated":false}`. Repeat the request.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Not initialised (EPA): out of memory, or the attestation key, its CSR or the certificate comparison failed. Nothing is accepted.
+- Initialised: out of memory for the configuration copy or the reply; TLS import: the ECDH with the secure element failed, out of memory for the certificate check, or the key / certificate could not be saved in the key storage (nothing else is saved).
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+Empty body.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+Initialised: 409 (busy) → 401 (no token) → 403 (scope / role) → 500 (memory) → 400 (body not JSON) → 400 (`policy`) → `wipeout` → the other fields → `tls` import → `gen_csr` → save (406 / 409).
+
+Not initialised, EPA: 409 (busy) → 400 (not JSON) → 406 (neither `tls` nor `att`) → 400 (`tls` / `att` members) → 409 (already accepted) → 500 → 400 (`att.crt` not a certificate) → 200. PPA: 409 (busy) → 400 (not JSON) → 406 (no `tls`) → 409 (already accepted) → 200.
+
+</details>
 
 #### Response data for successful operation
 
+Initialised device:
+
 | Name | Type | Description |
 |---|---|---|
-| `crt` | String | Base64 encoded DER x509 device certificate. |
-| `genuine` | String | Attestation data. |
+| `updated` | Boolean | `true`: the configuration was saved, or a TLS key / certificate was imported. `false`: nothing changed (also the body of 400 / 406 / 409) |
+| `reboot_required` | Boolean | Always `true` when present: a TLS key / certificate was imported; the HTTPS server uses it after a reboot |
+| `csr` | String | With `gen_csr`: PKCS#10 v1 CSR for the stored TLS key, base64 DER |
+| `genuine` | String | With `csr`, when it can be produced: device attestation token `<SKID>.<TS>.<SIG>` (SKID = SHA-1 of the attestation public key, TS = decimal time now + 60, SIG = raw `r‖s` ECDSA P-256 over SHA-256 of TS). PPA: secure element; EPA: EPA attestation key |
+
+Not initialised, EPA with `att`:
+
+| Name | Type | Description |
+|---|---|---|
+| `att.csr` | String | PKCS#10 v1 CSR of the EPA attestation key, base64 DER, SHA256withECDSA; its subjectKeyIdentifier is the SKID of the attestation tokens |
+| `att.match` | Boolean | Only with `att.crt`: `true` when the certificate is for the derived key (kept), `false` otherwise (dropped) |
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CONFIG_UPDATED | LOG_RESULT_OK | 200, configuration saved or TLS material imported |
+| LOG_TYPE_CONFIG_UPDATED | LOG_RESULT_FAILED | 406, flash write / erase failed |
+| LOG_TYPE_CONFIG_UPDATED | LOG_RESULT_FAILED | 409, concurrent save |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_CONFIG_RESTORED | LOG_RESULT_OK / LOG_RESULT_FAILED | At the next boot after a save cut by a power loss: restored from the flash copy (OK, data = `iat` ‖ `uts` of the copy) or no usable copy, defaults loaded (FAILED) |
+
+A `wipeout` and the bootstrap write no event.
+
+:::note Changed in 1.3
+- 1.3.0: the EPA bootstrap `att` (attestation key); `policy` is refused; a concurrent save is 409 and a failed flash write answers `"updated": false`; CSRs are PKCS#10 v1; EPA `gen_csr` returns a real `genuine` token.
+- 1.3.1: changing the passphrase with a User token needs the proof of the current passphrase too; a failed proof or an invalid `userkey` is a failed field (400 when nothing else changed; it was 200 with the key unchanged).
+- 1.3.1: works in a failure (FLS) state again, so `wipeout` can recover such a device.
+- 1.3.1: every save is protected by a flash copy; an erase that fails twice is a 406.
+- 1.3.1 (PPA): an imported TLS key / certificate becomes the startup TLS, and `wipeout: true` keeps it, so HTTPS starts after a wipe.
+- 1.3.1: a non-JSON (upload) POST also accepts the `system:config` scope.
+:::
 
 ## Factory provisioning
 
+<Endpoint method="POST" path="/api/system/config/provisioning" operationId="postSystemConfigProvisioning" />
+
+<Roles user="no token" master="no token" ext="no token" />
+
+<Scope />
+
+No token and no scope are needed; plain HTTP is allowed. Only on a device that is not initialised, in no failure state, and only while the secure element holds no certificate yet.
+
 :::info
-This endpoint is available only on Encedo PPA.
+PPA only. On EPA the route does not exist (404); the EPA counterpart is the bootstrap `att.crt` of [`POST /api/system/config`](#bootstrap-not-initialised).
 :::
 
 :::danger
-This endpoint is used during the manufacturing process to provision the Secure Enclave chip. After successful provisioning, all following calls to this endpoint will return a response code 406.
+Used once in the manufacturing process. After a successful call every further call answers 406.
 :::
 
-## Factory provisioning
+Writes the device certificate into the secure element. The certificate is issued off-device by the Encedo factory CA for the device key in the secure element (slot 0). The flow:
 
-<Endpoint method="POST" path="/api/system/config/provisioning" operationId="postConfigProvisioning" />
+1. [`GET /api/system/config/attestation`](./attestation.mdx#getSystemConfigAttestation) on the new chip returns a `csr` for the device key and a `genuine` token instead of a certificate ([GEN-3](../../crypto-flows/attestation.mdx#fig-attest-get-3)).
+2. The factory CA checks the token and signs the CSR.
+3. `POST /api/system/config/provisioning` with the certificate (`crt`) and the device's `genuine` token.
+4. From now on the attestation returns the certificate as `crt` ([GEN-1](../../crypto-flows/attestation.mdx#fig-attest-get-1)).
 
-On factory Secure Enclave provisioning (on Encedo PPA only).
+The device verifies `genuine` first (it must be its own token, signed by the device key), then checks that the certificate is for the device key; the certificate's signature and chain are not verified (provisioning runs once, in a trusted environment). The certificate is written so that a failed write leaves the chip unprovisioned: the call can then simply be repeated.
 
 #### Headers
 
-| Name                                           | Type   | Description      |
-| ---------------------------------------------- | ------ | ---------------- |
+| Name | Type | Description |
+|---|---|---|
 | Content-Type<Req /> | String | application/json |
 
 #### Request Body
 
-| Name                                        | Type   | Description      |
-| ------------------------------------------- | ------ | ---------------- |
-| `crt`<Req />     | String | x509 certificate |
-| `genuine`<Req /> | String | Attestation data |
+| Name | Type | Description |
+|---|---|---|
+| `genuine`<Req /> | String | The device's genuine token **without** a nonce, `<SKID>.<TS>.<SIG>`, from `GET /api/system/config/attestation`, at most 150 characters. SKID must be that of the device key, and SIG (raw `r‖s`, 64 B) must verify over SHA-256 of TS; the time stamp itself is not checked. A nonce-bound token (`<nonce>.<SKID>.<TS>.<SIG>`, from `GET /api/system/config/attestation/{nonce}`) is too long and refused |
+| `crt`<Req /> | String | Device certificate, base64 DER, at most 628 B decoded (the secure element holds 632 B including a 4 B length). Line breaks (CR, LF), spaces and tabs are tolerated. Its public key must be the device key in the secure element (slot 0) |
+
+Example:
+
+```json
+{
+  "genuine": "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ==",
+  "crt": "MIICBTCCAaugAwIBAgICAK8wCgYIKoZIzj0EAwIwQTELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHTAbBgNVBAMMFEVuY2VkbyBQUEEgRGV2aWNlIENBMCAXDTI2MDMwMjAwMDAwMFoYDzIwNTEwMzAyMDAwMDAwWjBAMQswCQYDVQQGEwJVSzETMBEGA1UECgwKRW5jZWRvIEx0ZDEcMBoGA1UEAwwTIzAxMjNhNWY2MWM5ZTJkNGJlZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPEun7kkLNMTgPS5OhOhVyF0ZtLg/st4jIdY+pbcJeMYaV0KWJmOFDkpVB2Q5mv3C8B4v/BrPqiT+nWVPjpas9ejgZEwgY4wDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wHwYDVR0jBBgwFoAU91TkFGP4b5BTMfw9MUbwkR99DGwwDgYDVR0PAQH/BAQDAgeAMC4GA1UdEQQnMCWgIwYJKwYBBAGDtycBoBYEFKUkvJfX3EHnOB6bd6TrpNWAIdl6MAoGCCqGSM49BAMCA0gAMEUCIQD0NsEnYx0itdSMpkrvpVav/oZGX3cTsFR53J88pa/5PAIgJRkcJMV8/C/zdKCgKHaTFYlU2cpu9dRzCXx7g44BiWw="
+}
+```
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="400" title="Incorrect or malformated argument(s)" />
-<ResponseCode code="403" title="Device personalized" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="200" title="Operation successful">
+
+Empty body. The certificate is stored in the secure element.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON.
+- `genuine` missing, not a string, longer than 150 characters (for example a nonce-bound token), or not a valid token of this device (SIG not 64 B of base64, TS not base64, signature does not verify, or the secure element failed while checking it).
+- `crt` missing, not a string, not base64, or more than 2048 B decoded.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters (connection closed); a JSON body with more than 128 structural tokens; a non-JSON POST with an invalid upload file name.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid. No token is needed: do not send one. The reply carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- EPA build (the route does not exist).
+- A query string or anything appended to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- A certificate is already stored in the secure element (checked before the body is read).
+- `crt` is not a certificate, or its public key is not the device key.
+- The certificate is too big for the secure element: 629..2048 B decoded.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is initialised.
+- A software install is in progress, or the disks are being formatted.
+- The device is in a failure (FLS) state.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory; the stored certificate or the device public key could not be read from the secure element.
+- The certificate write failed after one retry. The chip stays unprovisioned: repeat the call.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (initialised) → 409 (busy) → 409 (FLS) → 500 (memory, certificate read) → 406 (certificate already stored) → 500 (device public key read) → 400 (body not JSON) → 400 (`genuine`) → `crt` (400 decode, 406 key mismatch / too big, 500 write).
+
+</details>
+
+#### Log entries
+
+Not audit-logged.
+
+:::note Changed in 1.3
+- The `genuine` signature is verified (1.3.0; before, any signature passed).
+- The certificate is written so that a failed write leaves the chip unprovisioned and the call can be repeated (1.3.0; before, a failed write left a broken certificate and a retry got 406).
+- 1.3.1: also 409 while the disks are formatted.
+:::

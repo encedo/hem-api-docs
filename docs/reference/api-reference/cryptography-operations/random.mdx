@@ -1,5 +1,147 @@
 ---
-title: "STUB cryptography-operations/random"
+title: "Random"
+description: "Returns 1 to 8192 random bytes from the device's DRBG, seeded from its true random number generator."
 ---
 
-STUB - to be written.
+<Roles user master ext />
+
+<Scope note="No scope. Any valid token on an initialised device; no token on a device that is not initialised." />
+
+Access differs from the other cryptography endpoints: there is no `kid` and no scope check. On a device that is
+**not initialised** no token is needed. On an initialised device any valid token is needed, of every role, Master
+included. A token that is sent but invalid is always answered with 401.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). Available in both builds (PPA and EPA). The device need not be
+initialised.
+:::
+
+:::note New in 1.3
+This endpoint is new since 1.2.2.
+:::
+
+## Get random bytes
+
+<Endpoint method="GET" path="/api/crypto/random" operationId="getCryptoRandom" />
+<Endpoint method="GET" path="/api/crypto/random/{n}" operationId="getCryptoRandomN" />
+
+Returns `n` random bytes (default 32 without `/{n}`) in `rnd`. The bytes come from the Hash_DRBG of the device,
+seeded from its true random number generator (TRNG); they are never raw TRNG output
+([RANDOM-1](../../crypto-flows/random.mdx#fig-random-1)). Use it for nonces, challenges, salts or key material on a
+host without a trustworthy source of randomness, or to seed a host DRBG.
+
+The route is matched by prefix: `/api/crypto/random` alone gives 32 bytes, `/api/crypto/random/<n>` gives `n` bytes.
+Anything else directly after `random` (e.g. `/api/crypto/randomX` or a query string such as `?n=5`) is 404; a bad
+`<n>` is 400. The operation is not audit-logged.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN, any scope. Required once the device is initialised; not needed before. |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `n`<Req /> | String | Only in `/api/crypto/random/{n}` (required there): number of random bytes as decimal digits, 1..8192 (leading zeros allowed, e.g. `0032`). Without the segment: 32 bytes. |
+
+#### Request examples
+
+```http
+GET /api/crypto/random HTTP/1.1
+Authorization: Bearer eyJhbGciOi...
+```
+
+```http
+GET /api/crypto/random/16 HTTP/1.1
+Authorization: Bearer eyJhbGciOi...
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+`GET /api/crypto/random` (32 bytes):
+
+```json
+{
+  "rnd": "j7TZ/iNIbZK33AEmS3CVut8EKU5zmL3iByxRdpvA5Qo="
+}
+```
+
+`GET /api/crypto/random/16`:
+
+```json
+{
+  "rnd": "L6u/lCltQY5QQpNY9BUoQw=="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- `/{n}`: `n` is empty (`/api/crypto/random/`), does not start with a digit, has trailing characters (`5x`, `5/`),
+  is 0 or is larger than 8192.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent but is invalid, expired or longer than 2048 characters (also on a device that is not
+  initialised).
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Without `/{n}`: the path continues without `/` after `/api/crypto/random` (e.g. `/api/crypto/randomX`, a query
+  string).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- A software install is in progress or (PPA) the disks are being formatted.
+- A device that is not initialised is **not** a 409 here.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS (checked before the token).
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Memory allocation, DRBG initialisation or generation, or the base64 encoding failed.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS / software install / disk format) → 418 (plain HTTP) → 401 (initialised, no token) → path suffix (404 /
+400) → 500 / 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `rnd` | String | `n` random bytes, base64 |
+
+#### Log entries
+
+The operation is not audit-logged.
+
+#### Crypto flows
+
+- [RANDOM-1. Random bytes](../../crypto-flows/random.mdx#fig-random-1)

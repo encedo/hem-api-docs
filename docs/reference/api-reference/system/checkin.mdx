@@ -1,94 +1,310 @@
 ---
 title: "Checkin"
-description: "Those endpoints perform check-in procedures, a'ka firmware verification and setup of RTC based on trusted data."
+description: "Check-in with the Encedo backend: a challenge-response exchange that sets the device clock, renews the TLS certificate and carries remote actions."
 ---
 
+<Roles user="no token" master="no token" ext="no token" />
+
+<Scope />
+
+Both operations are open: no bearer token and no scope are needed, plain HTTP is allowed, and they work in any device state (also before initialisation and in a fail state, FLS), in the PPA and EPA builds. The exchange is authenticated by the JWTs themselves. See [What is a check-in procedure?](../../../preliminary/general-information.md#what-is-a-check-in-procedure) for the concept and the privacy properties.
+
+A check-in is two calls to the device with one call to the Encedo backend in between:
+
+1. `GET /api/system/checkin` - the device returns a challenge JWT `check`.
+2. The client forwards `check` to the Encedo backend and receives the backend reply JWT `checked`.
+3. `POST /api/system/checkin` with `checked` - the device verifies the reply and sets its clock (RTC) from it, renews its TLS certificate when the reply carries one, and runs the remote action the reply requests.
+
+The main everyday purpose is the clock: the RTC is unknown after every power-up and reboot, and the login ([`POST /api/auth/token`](../authorization/user-authentication.mdx#postAuthToken)) refuses to work without it while the device option `trusted_ts` is on. Check [`GET /api/system/status`](./version-and-status.mdx#getSystemStatus) (`ts` present = RTC set) and run a check-in when the clock is not set. Finish phase 2 within 120 s of phase 1: the challenge nonce expires.
+
 :::info
-These two endpoints are wide open and do not need any authorisation data.
+While a software install is in progress or (PPA) the disks are being formatted both operations answer 409. The check-in path is the only API path that still works in the remote soft-brick state (FLS `0x80`, action `B`): every other GET / POST / DELETE on a still open connection gets 503.
 :::
 
-#### Phase 1 - Challenge
-
-## Checkin challange
+## Get the check-in challenge
 
 <Endpoint method="GET" path="/api/system/checkin" operationId="getSystemCheckin" />
 
-Get a device check-in challenge data.
+Phase 1 of the check-in. Returns the challenge JWT `check`, which the client passes unchanged to the Encedo backend. The client does not need to decode it; its claims are listed below for debugging and for backend implementers.
+
+`check` is an HS256 JWT with the extra header member `"ecdh":"x25519"`. Its HMAC key is the X25519 shared secret of the device's power-up session key and the firmware's X25519 application key (`aud`), so only the backend holding the private half of that key can verify the challenge and compute the reply. The session key is random at every power-up (and replaced by a remote lock `L`), so the challenge is unlinkable between power-ups: `iss` and `qid` change every time.
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Successful operation">
+<ResponseCode code="200" title="Challenge issued">
 
 ```json
 {
-  "check": "eyJlY2RoIjoieDI1NTE5IiwidHlwIjoiSldUIiwiYWxnIjoiSFMyNTYifQ.eyJqdGkiOiJrSUEzWXJDQWJpMXZDVTFoOHlwbjJLdHMxUVNET1FVS05zYVVJZ1dvU3IwPSIsImlzcyI6IjBrUm1DbGlVUXZSd2Z4aTdUMWVrMkd0YlNFUnpNRlJHTGV5TzFyMXRFWG89IiwicWlkIjoiZTZQQXZDWnJtTWMwZlVUMEt6bUw3STNUSXo2UUZBNEpCallzbEU5ZisvQT0iLCJhdWQiOiIvTGJ4bzVNZ1U2Wk90VnN4eEc1akNRNSs0ZXd4b2ExclY4ZXFNSUZGblRBPSIsImZ3cyI6Ilora0FhamdWVmRTTVFqTkl2SzVGR3owKzlyZi9KdXRWQ2xOWTZTN0dCZVE3NjVOTVlFVC9YZ2RBNjFjbU1rMTV3YXcwOG9OTHVXbVV5Z0hLM3hXRkNBPT0iLCJibHMiOiI4TXdvd3NLa3hnRVdubDJrMHQvZU92c2pUYlI3MHBvWUMyY3p5UEl3S24vaFZMNjhXRjNRYVF3WjFieFZjWXY3ZzhXRXd5ekoyUFZuVEZBbFlRN2hCZz09IiwidWlzIjoiNkdoMmNDcVNKMEdVTFFLRTFEaWJvWTFPc0M4ck01KzF4UFpjbENuaHRybz0iLCJjc24iOiJLZnNhS0t2Tmw0THZQaWdsMEdtR0JnPT0ifQ.dn2cwBODoUKkGKrr92IW13NgVg7j-h6VGO-tnADqins"
+  "check": "eyJhbGciOiJIUzI1NiIsImVjZGgiOiJ4MjU1MTkiLCJ0eXAiOiJKV1QifQ.eyJqdGkiOiJrSUEzWXJDQWJpMXZDVTFoOHlwbjJLdHMxUVNET1FVS05zYVVJZ1dvU3IwPSIsImlzcyI6IjBrUm1DbGlVUXZSd2Z4aTdUMWVrMkd0YlNFUnpNRlJHTGV5TzFyMXRFWG89IiwicWlkIjoiZTZQQXZDWnJtTWMwZlVUMEt6bUw3STNUSXo2UUZBNEpCallzbEU5ZisvQT0iLCJhdWQiOiJ1bjlOVFNMQ1JuTERrUy9peFRHNUhJQ1ZIOXd6UG5jcExuQ0trOS9ac0hjPSIsImZ3cyI6Ilora0FhamdWVmRTTVFqTkl2SzVGR3owKzlyZi9KdXRWQ2xOWTZTN0dCZVE3NjVOTVlFVC9YZ2RBNjFjbU1rMTV3YXcwOG9OTHVXbVV5Z0hLM3hXRkNBPT0iLCJibHMiOiI4TXdvd3NLa3hnRVdubDJrMHQvZU92c2pUYlI3MHBvWUMyY3p5UEl3S24vaFZMNjhXRjNRYVF3WjFieFZjWXY3ZzhXRXd5ekoyUFZuVEZBbFlRN2hCZz09IiwidWlzIjoiNkdoMmNDcVNKMEdVTFFLRTFEaWJvWTFPc0M4ck01KzF4UFpjbENuaHRybz0iLCJjc24iOiJLZnNhS0t2Tmw0THZQaWdsMEdtR0JnPT0ifQ.dn2cwBODoUKkGKrr92IW13NgVg7j-h6VGO-tnADqins"
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Malformed request headers">
+
+- A folded (continued) header line, or an `Origin` header longer than 256 characters. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid. No token is needed: do not send one. The reply carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/system/checkin`.
+
+</ResponseCode>
+<ResponseCode code="409" title="Device busy">
+
+- A software install is in progress, or (PPA) the disks are being formatted. Retry when it has finished.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The challenge could not be built: the nonce could not be generated, the X25519 HMAC key could not be computed, the JWT could not be created or encoded, or the JSON reply could not be allocated (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
 </ResponseCodes>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `check` | String | Check-In challenge data generated by HEM |
+| `check` | String | Challenge JWT (HS256, header `"ecdh":"x25519"`); claims below. Pass it to the backend unchanged |
 
-#### Phase 2 - Response
+Claims of `check` (all binary values standard base64 with padding; the JWT segments themselves are base64url):
 
-## Checkin response
+| Claim | Type | Description |
+|---|---|---|
+| `jti` | String | 32 B device nonce. Valid for 120 s and accepted once, as the `jti` of the phase-2 reply |
+| `iss` | String | 32 B X25519 public session key of the device, random at every power-up |
+| `qid` | String | 32 B per-power-up device identifier: HMAC keyed with the device UUID over the session public key. Changes with the session key (power-up, remote lock `L`). On a device that is not initialised the UUID does not exist yet and an empty key is used |
+| `aud` | String | 32 B X25519 application public key from the firmware footer, the same value as `fwk` of [`GET /api/system/version`](./version-and-status.mdx#getSystemVersion). It is **not** the Ed25519 firmware publisher key (`blk`) |
+| `fws` | String | 64 B firmware signature |
+| `bls` | String | 64 B bootloader signature. Present only when the bootloader was signed by the same publisher as the firmware |
+| `uis` | String | PPA only: 32 B hash of the installed management web application |
+| `csn` | String | Serial number (up to 32 B) of the TLS certificate in use. Present only when the HTTPS server has a certificate loaded **and** the host name is `<name>.ence.do` (at least one character before `.ence.do`) |
+
+Decoded example (the challenge above):
+
+```text
+# header
+{ "alg": "HS256", "ecdh": "x25519", "typ": "JWT" }
+# payload
+{
+  "jti": "kIA3YrCAbi1vCU1h8ypn2Kts1QSDOQUKNsaUIgWoSr0=",
+  "iss": "0kRmCliUQvRwfxi7T1ek2GtbSERzMFRGLeyO1r1tEXo=",
+  "qid": "e6PAvCZrmMc0fUT0KzmL7I3TIz6QFA4JBjYslE9f+/A=",
+  "aud": "un9NTSLCRnLDkS/ixTG5HICVH9wzPncpLnCKk9/ZsHc=",
+  "fws": "Z+kAajgVVdSMQjNIvK5FGz0+9rf/JutVClNY6S7GBeQ765NMYET/XgdA61cmMk15waw08oNLuWmUygHK3xWFCA==",
+  "bls": "8MwowsKkxgEWnl2k0t/eOvsjTbR70poYC2czyPIwKn/hVL68WF3QaQwZ1bxVcYv7g8WEwyzJ2PVnTFAlYQ7hBg==",
+  "uis": "6Gh2cCqSJ0GULQKE1DiboY1OsC8rM5+1xPZclCnhtro=",
+  "csn": "KfsaKKvNl4LvPigl0GmGBg=="
+}
+# signature: HMAC-SHA256 with X25519(session private key, aud)
+```
+
+#### Log entries
+
+Not audit-logged.
+
+:::note Changed in 1.3.1
+The operation answers 409 while software is installed or the disks are formatted (before, it was served). A nonce that cannot be generated is a 500. On a device that is not initialised `qid` is computed with an empty key (it used undefined bytes).
+:::
+
+## Submit the backend reply
 
 <Endpoint method="POST" path="/api/system/checkin" operationId="postSystemCheckin" />
 
-Process server response for the device `check` challenge.
+Phase 2 of the check-in. Send the backend reply JWT as `checked`. The device verifies it (signature, trusted backend key, the challenge nonce) and then, in this order: runs the remote action the reply requests (only when the device option `trusted_backend` is on), handles a TLS certificate renewal (`newcrt`), sends the reply, and finally sets the RTC from `iat`.
+
+The reply `status` always reports the decoded action, also when `trusted_backend` is off and nothing was run. The clock and the certificate renewal do not depend on `trusted_backend`. A renewed TLS certificate is used after the next reboot ([`GET /api/system/reboot`](./reboot.mdx#getSystemReboot)).
+
+:::warning
+With `trusted_backend` on, the backend can lock (`L`), wipe (`W`) or soft-brick (`B`) the device. A wipe erases the configuration and all keys and reboots the device **without sending a reply**: the client sees the connection close.
+:::
 
 #### Headers
 
-| Name                                           | Type   | Description      |
-| ---------------------------------------------- | ------ | ---------------- |
-| Content-Type<Req /> | String | application/json |
+| Name | Type | Description |
+|---|---|---|
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                        | Type   | Description                                           |
-| ------------------------------------------- | ------ | ----------------------------------------------------- |
-| `checked`<Req /> | String | Checkin data sent by the backend server |
+| Name | Type | Description |
+|---|---|---|
+| `checked`<Req /> | String | Backend reply JWT, HS256 with header `"ecdh":"x25519"`; claims below. Other members of the body are ignored |
+
+Claims of `checked` (binary values standard base64 with padding, strict):
+
+| Claim | Type | Description |
+|---|---|---|
+| `jti`<Req /> | String | The 32 B nonce of the phase-1 challenge (`jti` of `check`), less than 120 s old (60 s clock skew tolerated) and not used before; otherwise 401. Each challenge is accepted once |
+| `iss`<Req /> | String | 32 B X25519 public key of the backend. It must be one of the four trusted backend keys built into the firmware; otherwise 401. The JWT HMAC key is X25519(device session private key, `iss`) |
+| `status`<Req /> | String | Exactly 32 B: HMAC-SHA256 (key = the JWT HMAC key) over the `qid` bytes of the challenge for "no action", or over `qid` followed by one ASCII action letter `L`, `W`, `R`, `B` or `U`. Missing, not strict base64 or not 32 B: 400; any other value decodes as `???` (no action) |
+| `iat` | Number | Unix time. When 1631050000 &lt; `iat` &lt; 4102444800 (2021-09 .. 2100-01) the RTC is set to it after the reply is sent. Absent, not a number, 0 or outside the window: the clock is left unchanged. The value is handled as a 32-bit number: values from 2147483647 up set 2038-01-19T03:14:07Z |
+| `exp`, `nbf` | Number | Standard JWT time checks, applied only once the RTC is set. At the first check-in after power-up they are not checked; the single-use nonce provides the freshness |
+| `newcrt` | String | Renewed TLS certificate (chain), base64 DER, first certificate = device certificate; line breaks are tolerated. Handled also when `trusted_backend` is off, see below |
+| `newfws` | String | Information about a new firmware version; echoed back unchanged |
+| `newuis` | String | PPA only: information about a new management application version; echoed back unchanged |
+
+Decoded example (a reply to the challenge above, no action, sets the clock to 2026-10-25T10:00:00Z):
+
+```text
+# header
+{ "alg": "HS256", "ecdh": "x25519", "typ": "JWT" }
+# payload
+{
+  "jti": "kIA3YrCAbi1vCU1h8ypn2Kts1QSDOQUKNsaUIgWoSr0=",
+  "iat": 1792922400,
+  "iss": "HZgDdk8pYjtLQCunwz/KTnwpFA3ELGlkIjKbxMyrEwI=",
+  "status": "VKn3hqKX2WR37rsvGnNYKs3FscMxw9uqVF/JhtHUen0="
+}
+# signature: HMAC-SHA256 with X25519(session private key, iss)
+```
+
+Request:
+
+```json
+{
+  "checked": "eyJhbGciOiJIUzI1NiIsImVjZGgiOiJ4MjU1MTkiLCJ0eXAiOiJKV1QifQ.eyJqdGkiOiJrSUEzWXJDQWJpMXZDVTFoOHlwbjJLdHMxUVNET1FVS05zYVVJZ1dvU3IwPSIsImlhdCI6MTc5MjkyMjQwMCwiaXNzIjoiSFpnRGRrOHBZanRMUUN1bnd6L0tUbndwRkEzRUxHbGtJaktieE15ckV3ST0iLCJzdGF0dXMiOiJWS24zaHFLWDJXUjM3cnN2R25OWUtzM0ZzY014dzl1cVZGL0podEhVZW4wPSJ9.Qm9hD3kS8pXz1c7yN2wqLr5tVfA6uGjH0eMdKsIbZaE"
+}
+```
+
+#### Remote actions
+
+The action is encoded in the `status` claim and reported back in the `status` field of the reply. It is run only when `trusted_backend` is `true` (see [Configuration](./configuration.mdx#postSystemConfig)).
+
+| Action | Effect on the device |
+|---|---|
+| `OK` | No action |
+| `L` | Remote lock until the next power-up: FLS becomes `0x40` (replacing any other bits), the user account is refused at login, a new session key invalidates every issued token (local and external authenticator) and every outstanding nonce, so only a fresh Master login works. The stored configuration is not changed |
+| `W` | Full wipe (configuration and keys, as `wipeout` of [`POST /api/system/config`](./configuration.mdx#postSystemConfig)) and reboot. Runs before the reply: no HTTP response is sent |
+| `R` | Report: no action |
+| `B` | Soft brick until the next power-up: the HTTP and HTTPS listeners are closed and FLS becomes `0x80`; on connections that are still open every GET / POST / DELETE other than `/api/system/checkin` gets 503. The reply is still sent. A later check-in with `L` on such a connection replaces FLS with `0x40` (the 503s stop; the listeners stay closed until power-up) |
+| `U` | Force upgrade: no action in this firmware |
+| `???` | The `status` HMAC matches none of the above: no action |
+
+See the FLS values in [`GET /api/system/status`](./version-and-status.mdx#getSystemStatus).
+
+#### TLS certificate renewal (`newcrt`)
+
+The certificate is accepted only when it is issued for the device host name (SAN DNS, or CN when there is no SAN DNS; a wildcard only as the whole left-most label) and, when a TLS private key `DNS:<hostname>` is stored, its public key matches that key. PPA then also writes it to the boot copy that the HTTPS server prefers on a device that is not initialised (for example after a wipe). The stored certificate `DNS:<hostname>` is replaced only when one exists and the serial number of the first certificate in the new chain differs from the stored one: the new record (label `TLS Certificate`) is saved first, then the old one is deleted. The reply field `newcrt` reports the result; renewal is refused (`ERROR`) while software is installed or the disks are formatted.
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Successful operation">
+<ResponseCode code="200" title="Reply accepted">
 
 ```json
 {
+  "newcrt": "OK",
   "status": "OK"
 }
 ```
 
+The action (if any, with `trusted_backend` on) and the `newcrt` handling are done; the RTC is set right after this reply. Not returned for the action `W`.
+
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Provided data validation failed" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `checked` is missing or not a string.
+- The `status` claim is missing, not strict base64 or not exactly 32 B.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters (connection closed); a JSON body with more than 128 structural tokens.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="Reply validation failed">
+
+- The JWT cannot be decoded or its signature does not verify: an empty segment, the `"ecdh":"x25519"` header missing, `iss` missing, not 32 B or not a usable X25519 key, or the reply was made for another challenge / power-up.
+- The JWT header validation failed, or the `exp` / `nbf` check failed (`exp` / `nbf` are checked only once the RTC is set).
+- `iss` is not one of the trusted backend keys. The nonce is then not consumed, so a valid reply can still follow.
+- `jti` missing, not strict base64, not issued by this device, older than 120 s or already used.
+- An `Authorization` header was sent and its token is invalid (no token is needed).
+- PPA, initialised device: a non-JSON (upload) POST without a token.
+
+The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- PPA, initialised device: a non-JSON (upload) POST whose token has neither the `system:upgrade` nor the `system:config` scope. Send `Content-Type: application/json`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path (exact route).
+- PPA: a non-JSON POST (treated as an upload) that passed the upload checks; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Device busy">
+
+- A software install is in progress, or (PPA) the disks are being formatted. Checked before the body is parsed.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the reply JSON. The action (`L`, `B`), the `newcrt` handling and their audit events are already done, and the RTC is still set from `iat` (when in range).
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (busy) → 400 (body not JSON, `checked` missing / not a string) → 401 (JWT decode / signature, `iss` missing / not 32 B / no X25519 agreement) → 401 (header / `exp` / `nbf`) → 401 (`iss` not trusted) → 401 (`jti`) → 400 (`status` claim) → remote action → `newcrt` → reply → RTC set.
+
+</details>
+
+#### Reply `status` values
+
+| Value | Description |
+|---|---|
+| OK | No action requested |
+| L | Lock (run only with `trusted_backend` on) |
+| W | Wipe. Seen only when `trusted_backend` is off; with it on the device wipes and reboots without replying |
+| R | Report |
+| B | Soft brick (run only with `trusted_backend` on) |
+| U | Force upgrade (no action in this firmware) |
+| ??? | The `status` HMAC matches no action |
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `newcrt` | String | Status of the TLS certificate update. |
-| `newfws` | String | Info about the new firmware version. |
-| `newuis` | String | Info about the new Manager version (on Encedo PPA only). |
-| `status` | String | Checkin status - general information. |
+| `status` | String | Decoded remote action, see the table above. Reported also when `trusted_backend` is off (then nothing was run) |
+| `newcrt` | String | Present only when the reply JWT has `newcrt`. `OK`: the stored certificate was replaced, or it already has the same serial number (nothing to do). `ERROR`: install / disk format in progress, out of memory, not decodable or not a certificate, wrong host name or key, no stored TLS certificate `DNS:<hostname>` to replace, or the save / delete failed |
+| `newfws` | String | Echo of the `newfws` claim (present only when the JWT has it) |
+| `newuis` | String | PPA only: echo of the `newuis` claim (present only when the JWT has it) |
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_RTC_SET | LOG_RESULT_OK | 200 (if RTC is been updated) |
-| LOG_TYPE_SHUTDOWN | LOG_RESULT_OK | 200 (if the device shutdown or locked) |
+| LOG_TYPE_RTC_SET | LOG_RESULT_OK | 200 / 500, RTC set from `iat` for the first time since power-up (data = new time), or moved by more than 60 s by a later check-in (data = new time \|\| old time, 2 x uint32 LE) |
+| LOG_TYPE_SHUTDOWN | LOG_RESULT_OK | Action `L` or `B` run (`trusted_backend` on) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403, non-JSON (upload) POST without the `system:upgrade` / `system:config` scope |
+
+The wipe `W` writes no event.
+
+:::note Changed in 1.3.1
+- The firmware trusts a new list of four backend keys (one earlier key removed, three added).
+- The RTC is set only from an `iat` within 2021-09 .. 2100-01 (an absent or invalid `iat` changed the clock before).
+- `iss` is checked before `jti`, so a reply signed with an untrusted key no longer uses up the challenge nonce. An `iss` on which the X25519 agreement fails is refused with 401.
+- A `newcrt` with a certificate chain renews the stored certificate again (it was answered `"newcrt":"ERROR"`).
+- A later check-in that moves the clock by more than 60 s is audit-logged.
+- 409 while software is installed or the disks are formatted (before, it was served).
+- PPA: a non-JSON (upload) POST is refused with 403 only when the token has neither `system:upgrade` nor `system:config` (before, only `system:upgrade` counted).
+:::

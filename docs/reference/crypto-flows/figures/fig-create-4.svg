@@ -32,10 +32,10 @@
 <text class="al pub" x="494" y="184" text-anchor="end">label</text>
 <rect class="box chip dash" x="12" y="225" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="242" text-anchor="middle">mode</text>
-<text class="bs" x="115" y="257" text-anchor="middle">ignored</text>
+<text class="bs" x="115" y="257" text-anchor="middle">no effect; HPKE → 400</text>
 <rect class="box chip " x="12" y="280" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="297" text-anchor="middle">descr</text>
-<text class="bs" x="115" y="312" text-anchor="middle">base64, 1..128 B, optional</text>
+<text class="bs" x="115" y="312" text-anchor="middle">base64, ≤ 128 B, optional</text>
 <polyline class="ln pub" points="218,300 840,300 840,144" marker-end="url(#cr4-pub)"></polyline>
 <text class="al pub" x="834" y="294" text-anchor="end">descr</text>
 <rect class="box chip dash" x="12" y="335" width="206" height="40" rx="4"></rect>

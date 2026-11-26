@@ -1,115 +1,407 @@
 ---
 title: "Initialisation"
-description: "Encedo HEM needs to be initialised before it's usable. This process is called Personalisation, and these two API endpoints are dedicated to this operation."
+description: "One-time personalisation of a factory-fresh or wiped Encedo HEM: upload the configuration and the User and Master public keys, receive the first token."
 ---
 
-:::info
-These two endpoints are wide open and do not need any authorisation data. After the successful personalisation of the device, future calls will raise Error 406.
-:::
+<Roles user="no token" master="no token" ext="no token" />
 
-:::info
-The format of the initialisation data is described in _"General information"_.
-:::
+<Scope />
 
-## Personalization
+A new or wiped device has no configuration, no users and no keys. The initialisation (also called
+personalisation) gives it all three in one signed request and returns the device's instance ID and a first
+bearer token. It can be done once: the first valid `init` wins, and afterwards both operations on this page
+answer 409. Only a wipe-out ([`POST /api/system/config`](../system/configuration.mdx#wipe-the-device)) makes the
+device initialisable again.
 
-#### Phase 1 - challenge
+Both operations are open (no token, no scope) and allowed over plain HTTP, in the PPA and EPA builds.
 
-## Get challenge data
+**Procedure**
 
-<Endpoint method="GET" path="/api/auth/init" operationId="getInitChallenge" />
+1. EPA only, optional: run the [bootstrap](../system/configuration.mdx#bootstrap-not-initialised) of
+   `POST /api/system/config` first. Its `tls` starts HTTPS, and its `att` gives the device its attestation key,
+   which this initialisation stores (without it an EPA has no attestation key and no `genuine` token).
+2. Set the clock. Both operations refuse to run while the RTC is not set (403), whatever the `trusted_ts` setting.
+   A [check-in](../system/checkin.mdx) sets it; [`GET /api/system/status`](../system/version-and-status.mdx#getSystemStatus)
+   shows `ts` once it is set (and `inited: false` before the initialisation).
+3. [`GET /api/auth/init`](#getAuthInit): get the challenge (`spk`, `jti`) and the device's `genuine` token. Check
+   `genuine` to make sure you personalise a genuine device.
+4. Derive the Master and the User X25519 key pairs from the two passphrases, build the `init` JWT with the
+   configuration and sign it ([Signed request JWT](./index.mdx#signed-request-jwt)).
+5. [`POST /api/auth/init`](#postAuthInit) within 120 s of step 3. Keep `instanceid`, and `csr` if you asked for
+   one. PPA: wait until the disks are formatted (`format: "done"` in `GET /api/system/status`) before you use
+   the rest of the API.
 
-Get initial data (challenge) as the first step in the personalisation process.
+The `init` structure is also described in
+[Initial configuration `init` structure](../../../preliminary/general-information.md#init-structure).
+
+## Get the initialisation challenge
+
+<Endpoint method="GET" path="/api/auth/init" operationId="getAuthInit" />
+
+Step 1 of 2. Returns the challenge for the initialisation and the device genuineness token. The reply is the
+login challenge of [`GET /api/auth/token`](./user-authentication.mdx#getAuthToken) without `lbl` (there is no user
+yet) and with `genuine`. Copy `jti` into the `init` JWT and use `spk` for its signing key; the `jti` is valid for
+one `POST /api/auth/init` within 120 s.
+
+`genuine` is the [device attestation token](../../crypto-flows/attestation.mdx#annex-attest-get)
+`<SKID>.<TS>.<SIG>` (as in figure [GEN-1](../../crypto-flows/attestation.mdx#fig-attest-get-1)), signed by the
+device attestation key: on PPA by the secure element, on EPA by the attestation key from the bootstrap `att`. See
+[Verifying the `genuine` token](../system/attestation.mdx#verifying-the-genuine-token).
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Challenge issued">
 
 ```json
 {
-  "exp": 1647936471,
-  "spk": "dONxxYB9mq9C3UjrVCgkAw6O30JqZkFprT55fq3ZfAM=",
-  "jti": "m4M5Yn6HNoyABv+W1JiIQtSP4xiq6PBD1x5b2/PlJl8=",
-  "genuine": "LH8nwNPgH3PV+zfry/Savrso/Q4=.MTY0NzkzNjQ3MQ==.MEYCIQD0GFLsc0JGDo5QoWY1m/Jcw7FKpe5kPoaRop6EWvBfhQIhALMA3DwwigtCTIL5Sopa38aWZUL4AGYUVq3u1v6f2Pjn",
-  "eid": "lvVc8WGbc8m95VvUVgZO7Z1maYOPdX8Pn0cveNPtYyA="
+  "exp": 1794586333,
+  "spk": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "jti": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=",
+  "genuine": "udUqydh+D6Ev05pl3TaVcT53Uig=.MTc5NDU4NjMzMw==.BlaIyS7zkr7ER12hSYwzGV/YZO0rHw6ZCDrmwC2EN9QVB4GgjsMrVdPGh8Ptg8hoV7fVRkA+omTdmR/OBjZicw==",
+  "eid": "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="403" title="Clock RTC not set" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Malformed request headers">
+
+- A folded (continued) header line, or an `Origin` header longer than 256 characters. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header with an invalid token was sent. Before the initialisation no token can be valid, so
+  any token is refused: do not send one. The reply carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- The RTC has not been set since power-up. The initialisation always needs a valid clock: run a
+  [check-in](../system/checkin.mdx) first.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/init`.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is already initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is in a self-test failure state (FLS), see [`GET /api/system/status`](../system/version-and-status.mdx#getSystemStatus).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The challenge could not be built (nonce generation or out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (RTC not set) → 409 (already initialised) → 409 (busy) → 409 (FLS) → 500 / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `eid` | String | EncedoID, public key of the instance |
-| `exp` | String | Expire timestamp |
-| `genuine` | String | Attestation data |
-| `jti` | String | Token id |
-| `spk` | String | Session public key |
+| `exp` | Integer | Challenge expiry, Unix time (now + 60 s). Informational: the nonce is accepted for 120 s |
+| `spk` | String | Session X25519 public key of the device, base64 of 32 bytes. New at every power-up. The `init` JWT is signed with X25519(client private key, `spk`) |
+| `jti` | String | Device nonce, base64 of 32 bytes. Copy it into the `init` JWT; accepted once, within 120 s |
+| `genuine` | String | Genuineness token `<SKID>.<TS>.<SIG>`: SKID = base64 SHA-1 of the attestation public key `04‖X‖Y`; TS = base64 of the decimal text of now + 60 s; SIG = base64 raw ECDSA P-256 `r‖s` over SHA-256 of the TS text. PPA: always present; an empty string when the secure element call fails, `<SKID>.<TS>.` without SIG when only the signing fails. EPA: present only when the bootstrap `att` has given the device its attestation key |
+| `eid` | String | EncedoID: the device identity X25519 public key, base64 of 32 bytes. Constant for the device |
 
-#### Phase 2 - response
+#### Log entries
 
-## Upload the initial configuration
+Not audit-logged.
+
+## Initialise the device
 
 <Endpoint method="POST" path="/api/auth/init" operationId="postAuthInit" />
 
-Upload a well-formatted initial configuration signed by the user's passphrase.
+Step 2 of 2. Personalises the device from a signed `init` JWT. The device writes the configuration to flash,
+initialises the key storage and returns its instance ID and a bearer token with the scope `system:config` (role
+`U`, valid for 8 h, or until a reboot), which can be used right away, e.g. for
+[`GET /api/system/config`](../system/configuration.mdx#getSystemConfig). For any other scope log in with
+[`POST /api/auth/token`](./user-authentication.mdx#postAuthToken).
+
+The JWT is signed with X25519(client private key, `spk`) ([Signed request JWT](./index.mdx#signed-request-jwt)).
+`iss` is the public key of that client key pair. It is not compared with `cfg.masterkey`; by convention it is
+the Master key pair.
+
+A refused request changes nothing: after a 400 or 406 the device is still not initialised and the running
+configuration is as it was before. Get a new challenge and send the corrected request.
+
+What else happens on success:
+
+- With `cfg.gen_csr` a P-256 TLS key is generated and stored (label `TLS PrivateKey`, description
+  `DNS:<hostname>`), and the reply carries a CSR for it. Get the certificate issued and import it with
+  [`POST /api/system/config`](../system/configuration.mdx#tls-import).
+- EPA: when the bootstrap `att` was accepted since power-up, the attestation private key is stored in the key
+  storage (label `EPA Attestation`) and removed from RAM, together with the attestation certificate when the
+  bootstrap `att.crt` matched it. The result of this step is not reported. Without `att` the device has no
+  attestation key until it is wiped and bootstrapped again.
+- PPA: after the reply the disks are formatted in the background. Until the format is done the device answers
+  409 to the API (except `GET /api/system/status` and `GET /api/system/version`).
+- `reboot_required: true` in the reply: the host name, the IP address / netmask (PPA), the Disk1 cipher or the
+  Disk0 size differs from the configuration the device booted with; [reboot](../system/reboot.mdx#getSystemReboot)
+  to apply it.
+
+:::warning
+The first valid `init` wins and there is no way back other than a wipe-out, which erases all keys. Check the
+`genuine` token of the challenge before you send `init`, and keep the Master passphrase safe: the Master role is
+the only way to recover a forgotten User passphrase.
+:::
 
 #### Headers
 
-| Name                                           | Type   | Description      |
-| ---------------------------------------------- | ------ | ---------------- |
-| Content-Type<Req /> | String | application/json |
+| Name | Type | Description |
+|---|---|---|
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 404 / 413 |
 
 #### Request Body
 
-| Name                                     | Type   | Description              |
-| ---------------------------------------- | ------ | ------------------------ |
-| `init`<Req /> | String | Initialization structure |
+| Name | Type | Description |
+|---|---|---|
+| `init`<Req /> | String | Compact JWT, HS256, header `{"alg":"HS256","typ":"JWT","ecdh":"x25519"}`, HMAC key X25519(client private key, `spk`). Claims below. Not a string: 400; any JWT problem: 401 |
+
+#### Claims of the `init` JWT
+
+| Claim | Type | Description |
+|---|---|---|
+| `iss`<Req /> | String | Client X25519 public key, base64 of 32 bytes, used for the signature |
+| `jti`<Req /> | String | The `jti` of [`GET /api/auth/init`](#getAuthInit). Accepted once, within 120 s |
+| `cfg`<Req /> | Object | The device configuration, members below. Missing: 400 |
+| `exp` | Integer | Unix time; the JWT is refused (401) once it has passed. Not checked when absent |
+| `nbf` | Integer | Unix time; refused (401) while it is in the future |
+
+Other claims (`aud`, `iat`, …) are ignored. A JWT header member `iss`, `sub` or `aud` must equal the claim of
+the same name (401 otherwise).
+
+#### Members of `cfg`
+
+A required member that is missing, of the wrong JSON type or invalid makes the whole request fail with 400.
+Strings longer than the stored size are cut without an error. The members marked "PPA" are required on PPA and
+ignored on EPA.
+
+| Name | Type | Description |
+|---|---|---|
+| `user`<Req /> | String | User label, up to 63 bytes. Returned as `lbl` by [`GET /api/auth/token`](./user-authentication.mdx#getAuthToken) |
+| `email`<Req /> | String | E-mail address, up to 63 bytes. Also the e-mail of the TLS CSR subject |
+| `masterkey`<Req /> | String | Master (role `M`) X25519 public key, base64 of exactly 32 bytes. It must pass the X25519 public-key check: a u-coordinate of 0, 1, p - 1 or more, or with the top bit set is refused (400) |
+| `userkey`<Req /> | String | User (role `U`) X25519 public key, base64 of exactly 32 bytes, checked as `masterkey`. If it equals `masterkey`, every login gets role `M` |
+| `hostname`<Req /> | String | Device host name (FQDN), up to 55 bytes, not validated. The TLS certificate is issued for it |
+| `origin`<Req /> | String | CORS allow-list, space separated: `*`, `*.domain`, `host[:port]`; up to 127 bytes. See [CORS](../../../preliminary/protocol.md#cors) |
+| `trusted_ts`<Req /> | Boolean | `true`: only a trusted time source (check-in) may set the RTC, and the login needs a set RTC. `false`: a login can also set the clock |
+| `trusted_backend`<Req /> | Boolean | `true`: the device runs the remote actions (lock, wipe, soft brick) that a check-in reply requests |
+| `allow_keysearch`<Req /> | Boolean | `true`: allow the anonymous key search (`^` prefix, no token) of [`POST /api/keymgmt/search`](../key-management/search-a-key.mdx#postKeymgmtSearch). Searches with a token are not affected |
+| `ip` | String | PPA, required there. IPv4 address of the device on the USB network, `a.b.c.d[/prefix]`, prefix 0..32 (default 24). Invalid: 400 |
+| `storage_mode` | Integer | PPA, required there. Disk0 mode and Disk1 cipher, see the values below. Present but not a listed value: 400 |
+| `storage_disk0size` | Integer | PPA, required there. Size of the plain Disk0 in sectors. Larger than the SD card: reduced to the card size - 65536 sectors |
+| `dnsd` | Boolean | PPA, required there. Enable the on-device DNS server (answers the host name and `my.encedo`) |
+| `ctx` | Integer | Optional context value, default 0 (absent or not a number) |
+| `cc_mode` | Integer | Optional, 0..15, default 0. Self-tests to skip: `0x01` KAT, `0x02` TRNG, `0x04` temperature, `0x08` key storage integrity; 0 = CC mode, all self-tests run. Cannot be changed later. Not a number or other bits: 400 |
+| `policy` | Array | Optional device policy, see the values below. Set once here and read-only afterwards. Absent or `[]`: all off; a repeated name is accepted. Not an array, a non-string item or an unknown name: 400 |
+| `gen_csr` | Boolean | Optional, default `false`. Generate a TLS P-256 key and return a CSR for it (`csr`). Not a boolean: `false` |
+
+#### Possible `cfg.storage_mode` values
+
+The value combines the Disk0 (plain disk) mode, low nibble, and the Disk1 (encrypted disk) cipher, high nibble.
+
+| Value | Description |
+|---|---|
+| 80 | `0x50`: Disk0 hidden, Disk1 AES-CTR |
+| 81 | `0x51`: Disk0 read-only, Disk1 AES-CTR |
+| 83 | `0x53`: Disk0 writable, Disk1 AES-CTR |
+| 160 | `0xA0`: Disk0 hidden, Disk1 AES-XTS |
+| 161 | `0xA1`: Disk0 read-only, Disk1 AES-XTS |
+| 163 | `0xA3`: Disk0 writable, Disk1 AES-XTS |
+
+#### Possible `cfg.policy` values
+
+| Value | Description |
+|---|---|
+| raw_ecdh_enabled | [`POST /api/crypto/ecdh`](../cryptography-operations/ecdh.mdx#postCryptoEcdh) may return the raw shared secret (no `alg`) for any ECDH key; without it only keys with the `ECDH_RAW` flag can |
+| pubkey_in_search | [`POST /api/keymgmt/search`](../key-management/search-a-key.mdx#postKeymgmtSearch) with a token returns the public keys on request (`return_pubkey`) |
+| pubkey_in_list | [`GET /api/keymgmt/list/{offset}/{limit}/pubkey`](../key-management/list-the-keys.mdx#getKeymgmtListOffsetLimitPubkey) returns the public keys |
+
+Example: the decoded claims of an `init` JWT (EPA; `ip`, `storage_mode`, `storage_disk0size` and `dnsd` are
+ignored there):
+
+```json
+{
+  "jti": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=",
+  "aud": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "exp": 1794586333,
+  "iat": 1794582672,
+  "iss": "XN0Ux6dYqEf1vzlIdHHQLcEg3PP/oU6RDEb0kAvVPgw=",
+  "cfg": {
+    "masterkey": "XN0Ux6dYqEf1vzlIdHHQLcEg3PP/oU6RDEb0kAvVPgw=",
+    "userkey": "fv+xlt9YXgbBoWazrv7/VUxBUslhKRaMbTBd4qfcqRg=",
+    "user": "John Doe",
+    "email": "user@example.com",
+    "hostname": "epa117.ence.do",
+    "ip": "192.168.115.1",
+    "storage_mode": 81,
+    "storage_disk0size": 8388608,
+    "dnsd": false,
+    "trusted_ts": true,
+    "trusted_backend": true,
+    "allow_keysearch": true,
+    "gen_csr": true,
+    "origin": "*",
+    "policy": ["raw_ecdh_enabled", "pubkey_in_search", "pubkey_in_list"]
+  }
+}
+```
+
+The request body is `{"init": "<header>.<claims>.<signature>"}`.
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Device initialised">
 
 ```json
 {
-  "instanceid": "e7aafede-76b1-c7c8-784b-c963967fe307",
-  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6InN5c3RlbTpjb25maWciLCJzdWIiOiJVIiwiaWF0IjoxNjQ3OTM2NDE2LCJleHAiOjE2NDc5NjUyMTYsImp0aSI6Im9JTTVZbElqYXYwRUdqQlpxVDdtbDZ3Q0d4WTRYcmpGR0lweWd6Q1lEbWM9In0.aAW7qaAjbD9y36VI0XVtO-f8l2kV0T4Y4kZZxpaAPEg",
-  "genuine": "LH8nwNPgH3PV+zfry/Savrso/Q4=.MTY0NzkzNjQ3Ng==.MEQCIHJ2fARkMLCM3bb8wBImJWQMgCOCnt+x8idort0IVnP+AiA4hSYO3hV6K8/vZKAiAyiJxYMQyxHQo5qP1P2AEqEiRw=="
+  "instanceid": "0acb319a-43fe-4c37-8f79-eb8f655a9b83",
+  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6InN5c3RlbTpjb25maWciLCJ...",
+  "csr": "MIIBfDCCASECAQAwdDELMAkGA1UEBhMCVUsxFzAVBgNVBAoMDkVuY2VkbyBMaW1pdGVkMRIwEAYDVQQLDAlFbmNlZG9LZXkxFzAVBgNVBAMMDmVwYTExNy5lbmNlLmRvMR8wHQYJKoZIhvcNAQkBFhB1c2VyQGV4YW1wbGUuY29tMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEoCxBQJZbaCb/JbazieQvv9+L4la4kj2Gkt5Z/L2qJOHczLVMoyGhRBTuFYiWS6t0dQxrSLcFuX97C0kkAA9586BLMEkGCSqGSIb3DQEJDjE8MDowGQYDVR0RBBIwEIIOZXBhMTE3LmVuY2UuZG8wHQYDVR0OBBYEFAVrffX+4vck1dWPck6mGCBxonnAMAoGCCqGSM49BAMCA0kAMEYCIQDFRMqlP6jvKH895BZJxYyUz0ZY6cJpu7lj0JWog8GqowIhALdVI4Sq96/IA+A4c8t8kSuORlhVs7BilC2UdnLxmJFV",
+  "genuine": "udUqydh+D6Ev05pl3TaVcT53Uig=.MTc5NDU4NjMzNA==.ilhxU+NJv/2tBkiEfia97Fpq1KiSegeutgiFgTUBkJ4oWscMjZpdXFlZz3qPJ+ulTY4ALbxrG4Tj/mfc98O3sQ=="
+}
+```
+
+The configuration is stored. The reply to the example request above (`gen_csr: true`, no `reboot_required`).
+The decoded `token` (header `{"typ":"JWT","alg":"HS256"}`):
+
+```json
+{
+  "scope": "system:config",
+  "sub": "U",
+  "iat": 1794586274,
+  "exp": 1794615074,
+  "jti": "ojb3agcAg+hCB2YIYKXIf8RdMH1UCo9b51Ne+0ztwH4=",
+  "upt": 41,
+  "v": 1
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="403" title="Clock RTC not set" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Initialization structure validation failed" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `init` is missing or not a string.
+- The `cfg` claim is missing.
+- `cfg.storage_mode` (PPA) present but not a listed value; `cfg.cc_mode` not a number or outside 0..15;
+  `cfg.policy` not an array of known names.
+- A required `cfg` member is missing, of the wrong JSON type or invalid: `masterkey` / `userkey` not base64 of
+  32 bytes or not a valid X25519 public key; PPA: `ip` not an IPv4 address or a prefix outside 0..32.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+Nothing is written; the device stays uninitialised. When the error is in `cfg` the `jti` is already used up:
+get a new challenge.
+
+</ResponseCode>
+<ResponseCode code="401" title="Initialisation JWT validation failed">
+
+- The `init` JWT is malformed (also an empty segment), or its signature does not verify: wrong key, `iss`
+  missing, not base64 of 32 bytes or not usable for X25519, the `"ecdh":"x25519"` header missing, or the JWT was
+  signed for another challenge / power-up.
+- `alg` is not HS256, `exp` has passed or `nbf` is in the future; a JWT header `iss` / `sub` / `aud` differs from
+  the claim.
+- `jti` missing or invalid, older than 120 s or already used.
+- An `Authorization` header was sent (before the initialisation every token is invalid).
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- The RTC has not been set since power-up. Run a [check-in](../system/checkin.mdx) first.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path (exact route).
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Writing the configuration to flash failed. The device stays uninitialised: get a new challenge and repeat the
+  request. Do not reboot in between: the device may then start with the refused configuration from its
+  configuration backup copy.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is already initialised (also when a valid token was sent).
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is in a self-test failure state (FLS).
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory right after the `cfg` check: nothing changed, the device stays uninitialised (the `jti` is used up).
+- The reply, the CSR or the TLS key could not be built. The configuration **is already stored** and the device is
+  initialised, but `LOG_TYPE_DEVICE_INITED` is not written and, on PPA, the disks are not formatted. Log in with
+  [`POST /api/auth/token`](./user-authentication.mdx#postAuthToken) and check the device state.
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (RTC not set) → 409 (already initialised) → 409 (busy) → 409 (FLS) → 400 (body not JSON, `init` missing / not a string) → 401 (JWT format, signature, `alg`, `exp`, `nbf`) → 401 (`jti`; consumed from here on) → 400 (`cfg` missing) → 500 (out of memory) → 400 (PPA `storage_mode`) → 400 (`cc_mode`) → 400 (`policy`) → 400 (required `cfg` member missing or invalid) → 406 (flash write) → 500 / 200.
+
+Not delayed (unlike the login).
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `genuine` | String | Attestation data |
-| `instanceid` | String | Instance unique ID |
-| `token` | String | JWT access token (referred to as JWT_TOKEN) |
+| `instanceid` | String | Device instance UUID (v4 format, derived from the device key), used by remote management. Always present |
+| `token` | String | Bearer JWT: `scope` `system:config` (a string), `sub` `U`, `iat`, `exp` = now + 8 h, `jti`, `upt` (uptime at issuance), `v` 1; no `ctx`, no `org`. Absent only when the token could not be built: log in with `POST /api/auth/token` then |
+| `csr` | String | Only with `gen_csr`, when the key and the CSR were generated. Base64 DER PKCS#10 (version 0) for the new TLS key: subject `C=UK, O=Encedo Limited, OU=EncedoKey, CN=<hostname>, emailAddress=<email>`, SAN `DNS:<hostname>` |
+| `genuine` | String | Fresh genuineness token (format as in the challenge), so a certificate authority can check that `csr` comes from a genuine device. Absent when signing failed or (EPA) there is no attestation key; with `gen_csr`, present only when the CSR was generated too |
+| `reboot_required` | Boolean | `true`, present only when the host name, IP address / netmask (PPA), Disk1 cipher or Disk0 size differs from the configuration the device booted with (a host name of 56 or more characters always sets it). Reboot to apply |
 
-#### Log entries (directly and indirectly as indicated)
+#### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_DEVICE_INITED | LOG_RESULT_OK | 200 |
-| LOG_TYPE_STARTUP | LOG_RESULT_OK | On every powerup as second log entry (the first is `LOG_TYPE_KEY_INIT`) |
+| LOG_TYPE_DEVICE_INITED | LOG_RESULT_OK | 200 (subject `M`). Not written when the late 500 occurs |
+
+Failures are not logged.
+
+:::note Changed in 1.3
+- Already initialised: 409 (was 406). 406 now means only a failed flash write, and the request can be repeated
+  (1.3.1; before, the device stayed marked initialised and answered 409 until a reboot).
+- A refused request leaves the running configuration unchanged (1.3.1; the fields parsed before the error stayed
+  in RAM until a reboot).
+- `masterkey` / `userkey` must be valid X25519 public keys (1.3.1).
+- New `cfg` member `policy` (device policy, set once at the initialisation). `csr` is a PKCS#10 v1 request.
+- The `jti` is single-use with a 120 s window; base64 values are decoded strictly.
+- EPA: `genuine` is signed with the attestation key from the bootstrap `att`, which the initialisation stores.
+:::

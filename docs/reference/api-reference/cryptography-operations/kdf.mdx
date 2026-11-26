@@ -1,5 +1,214 @@
 ---
-title: "STUB cryptography-operations/kdf"
+title: "KDF"
+description: "Derives key material from a stored HMAC SHA2 key with HKDF (RFC 5869) or the NIST SP 800-108 counter KDF and returns it."
 ---
 
-STUB - to be written.
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent. A master token
+(role `M`) is refused even with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and
+EPA).
+:::
+
+:::note New in 1.3
+This endpoint is new since 1.2.2.
+:::
+
+## Derive key material
+
+<Endpoint method="POST" path="/api/crypto/kdf" operationId="postCryptoKdf" />
+
+Derives `len` bytes from a stored HMAC `SHA2-256`, `SHA2-384` or `SHA2-512` key and **returns them** in `okm`. The
+stored key is the secret input; it never leaves the device. Use it for per-tenant, per-device or per-period keys made
+from one stored master secret, or when a protocol prescribes the KDF. Two algorithms are available; the PRF hash is
+the hash of the key type:
+
+- **`HKDF`** (RFC 5869): IKM = the stored key, with the optional `salt` and `info`, output length L = `len`
+  ([KDF-1](../../crypto-flows/kdf.mdx#fig-kdf-1)).
+- **`SP800-108`** (NIST SP 800-108r1, counter mode, HMAC PRF, the layout of PKCS#11 `CKM_SP800_108_COUNTER_KDF`
+  with a 32-bit counter and a 32-bit length): K(i) = HMAC(key, [i]<sub>32</sub> ‖ `info` ‖ [L]<sub>32</sub>) for
+  i = 1, 2, …, concatenated and cut to `len` bytes; [i]<sub>32</sub> and [L]<sub>32</sub> are 32-bit big-endian,
+  L = `len` × 8. `info` is the fixed input data and is built by the caller, normally Label ‖ 0x00 ‖ Context; there is
+  no `salt` ([KDF-2](../../crypto-flows/kdf.mdx#fig-kdf-2)).
+
+The result is deterministic: the same key, algorithm, `salt`, `info` and `len` always give the same output. HMAC keys
+cannot be imported or exported, so a party outside the device holds the same key only when it was derived over ECDH
+with [`POST /api/keymgmt/derive`](../key-management/derive-a-key.mdx#postKeymgmtDerive)
+([DERIVE-3](../../crypto-flows/derive.mdx#fig-derive-3)); that party then computes the same bytes with a standard
+library.
+
+:::info
+To keep the derived key **inside** the device as a new stored key, use
+[`POST /api/keymgmt/derive`](../key-management/derive-a-key.mdx#postKeymgmtDerive) with the HMAC key as parent
+instead ([DERIVE-4](../../crypto-flows/derive.mdx#fig-derive-4)). The `info` prefix `encedo-` is reserved for the
+device's own derivations, so this endpoint cannot reproduce a key that the device derives and keeps.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Must be a stored HMAC `SHA2-256`, `SHA2-384` or `SHA2-512` key; `SHA3-*`, `SHA1` or any other key → 400 after the lookup. |
+| `alg`<Req /> | String | `HKDF` or `SP800-108`, see [Possible `alg` values](#possible-alg-values). |
+| `len`<Req /> | Integer | Output length in bytes, 16..128, a whole number. |
+| `salt` | String | Optional HKDF salt, strict base64 of 1..128 bytes decoded. Absent: no salt (HKDF then uses a block of zero bytes, RFC 5869). Only with `HKDF`: sent with `SP800-108` → 400. |
+| `info` | String | Optional, strict base64 of 1..128 bytes decoded; absent = empty. HKDF: the info. SP 800-108: the fixed input data between the counter and L. A decoded value starting with the reserved prefix `encedo-` → 400. |
+
+An empty string is not valid base64: send no `salt` / `info` rather than `""`.
+
+#### Request examples
+
+HKDF, 32 bytes, with salt and info:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "HKDF",
+  "len": 32,
+  "salt": "c2FsdA==",
+  "info": "dGVuYW50LTE="
+}
+```
+
+SP 800-108 counter mode, 64 bytes; `info` is `label` ‖ 0x00 ‖ `context`:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "SP800-108",
+  "len": 64,
+  "info": "bGFiZWwAY29udGV4dA=="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "okm": "eZ7D6A0yV3yhxusQNVp/pMnuEzhdgqfM8RY7YIWqz/Q="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON.
+- `kid` is missing, not a string or not 32 hex characters.
+- `alg` is missing, not a string or not `HKDF` / `SP800-108`.
+- `len` is missing, not a number, outside 16..128 or has a fraction.
+- `salt` is not a string, not strict base64, empty, longer than 128 bytes decoded, or sent with `SP800-108`.
+- `info` is not a string, not strict base64, empty, longer than 128 bytes decoded, or starts with `encedo-`.
+- The stored key `kid` is not an HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key (checked after the lookup).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; on EPA, a body not sent
+  as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- `kid` is not found.
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The KDF computation failed (the output is zeroed).
+- The key material of the record could not be loaded (for example out of memory).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state, is not initialised, or a software install is in progress or (PPA) the
+  disks are being formatted.
+- The key storage is not ready, the record of this KID fails its integrity check, or the key storage is damaged
+  in front of it.
+- Out of memory while looking up the key status.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the HMAC context (`SP800-108`), or for the reply, its base64 encoding or its printing.
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`alg` → `len` → `salt` → `info`) → key lookup (404 / 409, 400
+not an HMAC SHA2 key) → KDF (406 / 500) → 200.
+
+</details>
+
+#### Possible `alg` values
+
+| Value | Description |
+|---|---|
+| HKDF | HKDF (RFC 5869) with the hash of the key type: IKM = the stored key, `salt` and `info` from the request, L = `len` |
+| SP800-108 | NIST SP 800-108r1 KDF in counter mode with an HMAC PRF: K(i) = HMAC(key, [i]<sub>32</sub> ‖ `info` ‖ [L]<sub>32</sub>), L = `len` × 8 bits; `salt` not allowed |
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `okm` | String | Output keying material, base64 of `len` bytes |
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_KDF | LOG_RESULT_OK | 200; data: the KID. Written after the reply object is allocated: a 500 from that allocation is not logged |
+| LOG_TYPE_CRYPTO_KDF | LOG_RESULT_FAILED | 404, 409 from the key lookup, 400 (not an HMAC SHA2 key), 406, 500 (HMAC context); no data |
+| LOG_TYPE_CRYPTO_KDF | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 418, the device-state 409, the route 404 and the request-level codes are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [KDF-1. HKDF on a stored HMAC key](../../crypto-flows/kdf.mdx#fig-kdf-1)
+- [KDF-2. SP 800-108 counter KDF on a stored HMAC key](../../crypto-flows/kdf.mdx#fig-kdf-2)

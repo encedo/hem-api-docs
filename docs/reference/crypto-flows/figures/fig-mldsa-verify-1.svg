@@ -22,7 +22,7 @@
 <text class="bt" x="670" y="68.5" text-anchor="middle">ML-DSA.Verify (FIPS 204)</text>
 <text class="bs" x="670" y="83.5" text-anchor="middle">M' = 0x00 ‖ len(ctx) ‖ ctx ‖ msg</text>
 <text class="bs" x="670" y="98.5" text-anchor="middle">verified = Verify(pk, M', σ)</text>
-<text class="bs" x="670" y="113.5" text-anchor="middle">engine busy 30 s → false</text>
+<text class="bs" x="670" y="113.5" text-anchor="middle">lock busy 30 s → 409</text>
 <rect class="box chip " x="12" y="155" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="172" text-anchor="middle">mode</text>
 <text class="bs" x="115" y="187" text-anchor="middle">ML-DSA (default)</text>

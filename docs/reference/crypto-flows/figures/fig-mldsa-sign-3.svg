@@ -26,12 +26,12 @@
 <rect class="box " x="470" y="44" width="400" height="136" rx="4"></rect>
 <text class="bt" x="670" y="101.5" text-anchor="middle">ML-DSA.Sign (FIPS 204)</text>
 <text class="bs" x="670" y="116.5" text-anchor="middle">μ = msg (made by the caller)</text>
-<text class="bs" x="670" y="131.5" text-anchor="middle">σ = Sign_internal(sk, M', rnd)</text>
+<text class="bs" x="670" y="131.5" text-anchor="middle">σ = Sign_internal(sk, μ, rnd)</text>
 <rect class="box chip " x="12" y="206" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="223" text-anchor="middle">mode</text>
 <text class="bs" x="115" y="238" text-anchor="middle">ML-DSA-mu</text>
 <polyline class="ln pub" points="218,226 500,226 500,180" marker-end="url(#dsa3-pub)"></polyline>
-<text class="al pub" x="494" y="220" text-anchor="end">H</text>
+<text class="al pub" x="494" y="220" text-anchor="end">mode</text>
 <rect class="box chip " x="12" y="261" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="278" text-anchor="middle">msg</text>
 <text class="bs" x="115" y="293" text-anchor="middle">base64 μ, 64 B</text>

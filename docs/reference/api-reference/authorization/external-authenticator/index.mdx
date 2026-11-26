@@ -1,15 +1,123 @@
 ---
 title: "External authenticator"
+description: "Pair a mobile authenticator app with the HEM and log in remotely: the app approves a requested scope and the device issues a bearer token for it."
 ---
 
-## Registration
+An external authenticator is a mobile app (for example Encedo Mobile Authenticator) that holds its own X25519 key
+pair. Once it is paired with a device, a client can ask the user to approve a login on the phone instead of typing
+a passphrase. The device then issues a bearer token whose scope the app approved; the token's role is **ExtAuth**
+and its `sub` identifies the app.
 
-The external authenticators need to be registered with the HEM, here is a description of how.
+The five endpoints work in both builds (PPA and EPA) and over plain HTTP as well as HTTPS. The device must be
+initialised, not busy and not in a self-test failure state (FLS); otherwise they answer 409.
 
-<ContentRef id="reference/api-reference/authorization/external-authenticator/registration" />
+| Page | Operations | Token needed |
+|---|---|---|
+| [Registration](registration.mdx) | Pair an app ([`ext/init`](registration.mdx#postAuthExtInit), [`ext/validate`](registration.mdx#postAuthExtValidate)); prove the device identity to a broker ([`ext/mac`](registration.mdx#postAuthExtMac)) | User token with `auth:ext:pair` or `system:config` |
+| [Authentication](authentication.mdx) | Ask the paired apps for an approval ([`ext/request`](authentication.mdx#postAuthExtRequest)) and exchange the approval for a token ([`ext/token`](authentication.mdx#postAuthExtToken)) | None (the RTC must be set) |
 
-## Usage
+## Parties and keys
 
-Step by step description of how to use an external authenticator.
+| Party / key | What it is |
+|---|---|
+| **Client** | Your application talking to the HEM API. |
+| **Broker** | The service that relays messages between the client and the authenticator app (the app is usually not on the same network as the device). It assigns the pairing ID. |
+| **App** | The authenticator app on the phone. It holds the private half of the app key and asks the user to approve. |
+| `eid` (EncedoID) | The device identity: a permanent X25519 key pair of the device. The public key is returned as `eid` (32 bytes, base64) by `ext/init`, `ext/mac` and the login challenge. All JWTs of the external authenticator are signed with keys agreed with this key. |
+| `epk` | An ephemeral X25519 key pair of the broker (or the client). Its public key goes to the device; whoever holds the private half can verify what the device sends back. Use a new one for every exchange. |
+| App key | The app's X25519 key pair. The device stores the public key at the pairing (key type `CURVE25519`, public key only, usage ECDH) and identifies the app by its KID. |
+| `pid` | Pairing ID, 32 bytes assigned by the broker. The device stores it in the description (`descr`) of the app key; `ext/request` addresses each app by its `pid`. |
 
-<ContentRef id="reference/api-reference/authorization/external-authenticator/authentication" />
+All JWTs exchanged here are compact HS256 JWTs with the extra header member `"ecdh": "x25519"`, the same
+construction as the [signed request JWT](../index.mdx#signed-request-jwt) of the local login: the HMAC key is the
+32-byte X25519 shared secret of two keys, and one of them is always the EID key of the device.
+
+| JWT | Signed by | HMAC key | Verified by |
+|---|---|---|---|
+| `request` (from `ext/init`) | device | X25519(EID, `epk`) | holder of the `epk` private key |
+| `reply` (to `ext/validate`) | app | X25519(app key, EID) | device |
+| `authreq` (from `ext/request`) | device | X25519(EID, `epk`) | holder of the `epk` private key |
+| `authreply` (to `ext/token`) | app | X25519(app key, EID) | device |
+
+Binary values in claims and bodies are standard base64 with padding (no URL-safe alphabet, no missing padding);
+the device decodes them strictly. The JWT segments themselves are base64url.
+
+## Pairing an app
+
+1. Log in locally as User with a token carrying `auth:ext:pair` (or `system:config`):
+   [`POST /api/auth/token`](../user-authentication.mdx#postAuthToken). A Master token is refused.
+2. The broker (or the client) creates an ephemeral key pair `epk`. The client calls
+   [`POST /api/auth/ext/init`](registration.mdx#postAuthExtInit) with the public `epk` and receives the pairing
+   `request` JWT and the `eid`.
+3. The broker passes the `request` to the app. The app takes the EID from its
+   `iss` claim, signs its `reply` JWT with X25519(app private key, EID), and puts the `request` `jti`, its own
+   public key (`iss`), a `label` and the `epk` into it. The broker assigns the `pid`.
+4. The client calls [`POST /api/auth/ext/validate`](registration.mdx#postAuthExtValidate) with `pid` and `reply`.
+   The device stores the app public key and returns its `kid` and a confirmation `code`.
+5. The holder of the `epk` private key recomputes `code` (HMAC-SHA256 over the `reply` string, key
+   X25519(`epk` private key, EID)) and compares it: a match shows that the device with this EID accepted exactly
+   this reply.
+
+Steps 2 to 4 must happen within 24 h and without a reboot of the device in between: the `jti` of the `request`
+is valid only during the current power-up and is accepted once.
+
+## Logging in with the app
+
+1. Make sure the device clock (RTC) is set: both login endpoints answer 403 otherwise (see
+   [What is a check-in procedure?](../../../../preliminary/general-information.md#what-is-a-check-in-procedure)).
+2. The broker (or the client) creates a new ephemeral key pair `epk`. The client calls
+   [`POST /api/auth/ext/request`](authentication.mdx#postAuthExtRequest) with `epk`, the wanted `scope` and
+   optionally a `ctx` (bound to the login) and a `note` (text for the user). No token is needed.
+3. The device returns the `authreq` JWT. Its `scope` claim holds one encrypted copy of the requested scope per
+   paired app, keyed by `pid`; only that app can open its copy.
+4. The broker forwards the `authreq` to the apps. An app that the user approves on answers with an `authreply`
+   JWT carrying its sealed scope value, its `pid`, the `authreq` `jti` and the `ctx`.
+5. The client calls [`POST /api/auth/ext/token`](authentication.mdx#postAuthExtToken) with the `authreply` and
+   receives the bearer token. One `authreq` yields one token: the first valid `authreply` wins.
+
+The token is used like any other: `Authorization: Bearer <token>`. What an ExtAuth token may call is listed in
+the [access matrix](../../../../preliminary/general-information.md#access-matrix).
+
+## Managing paired apps
+
+- **List.** Every pairing is a key record whose `descr` starts with the bytes `EXTAID`, followed by the 32-byte
+  `pid`. Search for them with [`POST /api/keymgmt/search`](../../key-management/search-a-key.mdx#postKeymgmtSearch)
+  and the prefix pattern `"descr": "^RVhUQUlE"` (base64 of `EXTAID`); it needs HTTPS, and a token with
+  `auth:ext:pair` is enough. The record's label is the `label` the app
+  sent at the pairing; its KID is the `kid` returned by `ext/validate`.
+- **Rename.** [`POST /api/keymgmt/update`](../../key-management/update-a-key.mdx#postKeymgmtUpdate) can change the
+  label of a pairing record. Its `descr` cannot be changed (409).
+- **Unpair.** Delete the record with
+  [`DELETE /api/keymgmt/delete/{kid}`](../../key-management/delete-a-key.mdx#deleteKeymgmtDeleteKid). Tokens
+  already issued to the app stay valid until they expire, the device reboots or a remote lock (check-in action `L`) occurs.
+- The `descr` prefix `EXTAID` is reserved: creating, importing, deriving or updating a key with such a `descr` is
+  refused (400).
+- Any number of apps can be paired, but `ext/request` addresses only the first 8 pairings it finds in the key
+  storage.
+
+## The issued token
+
+A token from `ext/token` has the same structure as a local login token (see
+[Bearer token (JWT)](../../../../preliminary/general-information.md#bearer-token-jwt)), with these differences:
+
+- `sub` is the base64 of the 16-byte KID of the app key: the same 16 bytes as the hex `kid` returned by
+  `ext/validate`.
+- `scope` is the scope the app sealed in its `authreply` (one value: a string, several: an array).
+- `exp` is the `authreply` `exp`, at most 12 h ahead, or 5 min when the app sent none.
+- `ctx` is the `ctx` of the `ext/request`; `upt` is the device uptime when the `authreq` was issued; `actx` is the
+  login context declared by the app (lock type, phone OS, where the key lives, how the user confirmed).
+
+[`POST /api/system/config/attestation`](../../system/attestation.mdx#postSystemConfigAttestation) reports the login
+context of the token it is called with (`mth: "ext"`, the app KID and the time since the `authreq` was issued),
+so a relying party can see how the login was approved.
+
+:::note Changed in 1.3
+- `ext/request` accepts the scope as a string or an array of up to 8 values, with the rules of the local login;
+  `ctx` is bound to the login and `note` is new. The token carries `org`, `upt`, `v` and `actx`.
+- Nonces are single-use: one `request` pairs one app, one `authreq` gives one token (1.3.0).
+- 1.3.1: the scope sealed by the app is validated (406), the token lifetime is capped at 12 h (5 min without
+  `exp`), the `EXTAID` description prefix is reserved, a low-order `epk` or app key is refused, and the device
+  identity key agreement is checked everywhere.
+:::
+
+<DocCardList />

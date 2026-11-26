@@ -11,7 +11,7 @@
 <rect class="box chip " x="12" y="50" width="206" height="48" rx="4"></rect>
 <text class="bt" x="115" y="63.5" text-anchor="middle">path</text>
 <text class="bs" x="115" y="78.5" text-anchor="middle">/&lt;offset&gt;/&lt;limit&gt;/pubkey</text>
-<text class="bs" x="115" y="93.5" text-anchor="middle">all optional</text>
+<text class="bs" x="115" y="93.5" text-anchor="middle">trailing ones optional</text>
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#list1-pub)"></polyline>
 <rect class="box " x="265" y="44" width="160" height="60" rx="4"></rect>
 <text class="bt" x="345" y="63.5" text-anchor="middle">key store</text>
@@ -28,7 +28,7 @@
 <polyline class="ln out" points="870,72 920,72" marker-end="url(#list1-out)"></polyline>
 <rect class="box chip out " x="920" y="50" width="188" height="44" rx="4"></rect>
 <text class="bt" x="1014" y="69" text-anchor="middle">offset, deleted,</text>
-<text class="bs" x="1014" y="84" text-anchor="middle">total, listed</text>
+<text class="bs" x="1014" y="84" text-anchor="middle">invalid, total, listed</text>
 <polyline class="ln out" points="870,128 920,128" marker-end="url(#list1-out)"></polyline>
 <rect class="box chip out " x="920" y="106" width="188" height="44" rx="4"></rect>
 <text class="bt" x="1014" y="117.5" text-anchor="middle">list[]</text>

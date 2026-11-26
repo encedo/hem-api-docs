@@ -26,7 +26,7 @@
 <text class="bs" x="595" y="215.5" text-anchor="middle">cc_mode, policy, fw_cid, bl_cid</text>
 <polyline class="ln pub" points="720,196 740,196" marker-end="url(#att3-pub)"></polyline>
 <rect class="box " x="470" y="240" width="250" height="52" rx="4"></rect>
-<text class="bt" x="595" y="263" text-anchor="middle">RTC, Hash_DRBG</text>
+<text class="bt" x="595" y="263" text-anchor="middle">RTC, TRNG</text>
 <text class="bs" x="595" y="278" text-anchor="middle">iat = now; jti = UUID v4</text>
 <polyline class="ln pub" points="720,266 740,266" marker-end="url(#att3-pub)"></polyline>
 <rect class="box chip " x="12" y="310" width="206" height="48" rx="4"></rect>

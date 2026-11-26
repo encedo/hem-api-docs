@@ -5,6 +5,8 @@ openapi: 3.0.3
 # commit 666ba3ae = tag 1.3.0 + DEV-516 / DEV-518): Firmware/src/api.c, api.h, api_auth.c,
 # api_system.c, api_keymgmt.c, api_crypto.c, api_storage.c, api_logger.c and the helpers they
 # call. The C source is authoritative; docs/HEM_API_reference_1.3.x.md is the human reference.
+# Published copy (hem-api-docs): the DIAG-build-only operations (scripts/strip-diag-spec.mjs) and
+# the DIAG / R&D-build remarks in the descriptions were removed; tag display names (x-displayName) added.
 
 info:
   title: Encedo HEM REST API
@@ -27,12 +29,10 @@ info:
 
     | Marker | Meaning |
     |---|---|
-    | **PPA** | `USB_MSC_AVAILABLE` defined (Atmel Studio configurations `EncedoKey`, `DevBoard`; the leftover `Release` configuration was removed in 1.3.1): USB mass storage, SD card, static web UI, file uploads, `storage/*`, `logger/list` / `logger/<id>`, `config/provisioning`, firmware / UI upgrade. |
+    | **PPA** | `USB_MSC_AVAILABLE` defined (Atmel Studio configuration `EncedoKey`; the leftover `Release` configuration was removed in 1.3.1): USB mass storage, SD card, static web UI, file uploads, `storage/*`, `logger/list` / `logger/<id>`, `config/provisioning`, firmware / UI upgrade. |
     | **EPA** | `USB_MSC_AVAILABLE` not defined (configuration `Enigma`; module with several HEM chips, one per slot 0..15). No mass storage, no static UI, no uploads. |
     | **All** | Both builds. |
     | **MSC build only** | Same as PPA. |
-    | **DIAG** | `DIAG_MODE_ON` (R&D builds only: Atmel Studio configuration `DevBoard`, SAM E70 Xplained board; the release images `EncedoKey` (PPA) and `Enigma` (EPA) are built with `DIAG_MODE_OFF`): `/api/diag/*` (1.3.1 adds `fault`, `tear_delete/<addr>/<words>`, `chain_break/<addr>`, `cfg_tear/<mode>`), `GET /api/system/upgrade/erase_cut/<n>` and `/res_stat` (compiled for both builds, but no EPA configuration enables DIAG), `GET /api/system/upgrade/install_bl` and `POST /api/system/upgrade/upload_bootldr` (PPA). Builds without `DIAG_MODE_ON` answer 404 for these paths, after the checks that run first: the `upgrade/*` GET paths after the shared upgrade access check (initialised device: 401 without a token, 403 without `system:upgrade` / `system:config`), and `upload_bootldr` after the upload checks (413 / 400, PPA initialised 401 / 403). |
-    | **DEBUG** | R&D builds with `DEBUG` (configuration `DevBoard`; not the release images): debug console on TCP 2323 (one client, no TLS, no auth); DEBUG or DIAG: task statistics on TCP 8888. Neither is part of this API. |
 
     ## Transport
 
@@ -65,7 +65,7 @@ info:
       A route is matched **exactly**, or - where an operation says so - **by prefix**
       (`/api/system/upgrade*`, `/api/keymgmt/list*`, `/api/keymgmt/get/*`,
       `/api/keymgmt/delete/*`, `/api/crypto/random*`, `/api/storage/unlock*`,
-      `/api/logger/*`, `/api/diag/*`; GET only: `/api/system/config/attestation` and
+      `/api/logger/*`; GET only: `/api/system/config/attestation` and
       `/api/logger/key` match the exact path or the path followed by `/...`;
       `POST /api/system/config/attestation` is exact). The
       handler of a prefix route parses (and rejects with 400 / 404) what follows.
@@ -107,7 +107,6 @@ info:
     | Upload (non-JSON POST) | `Content-Disposition` with `filename=` (quoted or not) and `Content-Length` <= 16 MiB | no file name or > 16 MiB -> **413**; name not 1..24 chars of `[A-Za-z0-9._-]` or starting with `.` -> **400** (both close). These checks run in both builds; after them EPA answers **400**. |
     | `upload_fw` (PPA) | file name exactly `firmware.bin` or `firmware.hex` (case-insensitive), < 3 MiB | checked in this order: install / disk format (1.3.1) / `check_fw` busy -> 409; >= 3 MiB -> 413 (also with a wrong name); other name -> 400 |
     | `upload_ui` (PPA) | file name exactly `webroot.tar` (case-insensitive) | install / disk format busy -> 409 first; other name -> 400 |
-    | `upload_bootldr` (DIAG, PPA) | `Content-Length` <= 131072 B (128 KiB, one flash sector) | larger -> **413**, connection closed |
     | `X-Request-ID` | 1..64 chars of `[A-Za-z0-9._-]` | echoed in the reply; an invalid value is ignored (not echoed) |
 
     ## Content-Length / Transfer-Encoding
@@ -126,8 +125,7 @@ info:
     connection (normally that fails and the connection is dropped without a reply; a
     body that happens to be a valid request is served). Do not send a body with them.
     `Expect: 100-continue` is honoured: `HTTP/1.1 100 Continue` is sent after the token
-    and size checks (JSON) or after the upload name / scope / busy checks (uploads; DIAG
-    `upload_bootldr` sends it before its 128 KiB size check, so 100 can be followed by 413).
+    and size checks (JSON) or after the upload name / scope / busy checks (uploads).
 
     ## Processing order
 
@@ -161,9 +159,8 @@ info:
       `GET /api/system/config` had no busy check). Exception: `GET /api/system/upgrade/*`
       checks only the disk format for every sub-path; during an install only
       `install_fw` / `install_ui` / `usbmode` are 409, `check_fw` / `check_ui` still
-      report their check state. Each handler places this check in its own order. OPTIONS,
-      static files, the DIAG test routes under `/api/diag/` and the DIAG upload
-      `POST /api/system/upgrade/upload_bootldr` have no busy check.
+      report their check state. Each handler places this check in its own order. OPTIONS
+      and static files have no busy check.
 
     ## CORS
 
@@ -284,7 +281,7 @@ info:
     | `keymgmt:imp` | `keymgmt/import` |
     | `keymgmt:derive` | `keymgmt/derive` |
     | `keymgmt:use:<kid>` | crypto operations with key `<kid>` (32 hex chars, compared case-sensitively with the `kid` as sent in the request / path; the key need not exist yet); also `keymgmt/get/<kid>` and `POST system/config/attestation` with that `kid` (key block, with or without PoP) |
-    | `storage:disk<N>`, `storage:disk<N>:ro`, `storage:disk<N>:rw` | `storage/unlock` / `lock` of disk N (N = 0..1; 0..2 in a DEBUG build) |
+    | `storage:disk<N>`, `storage:disk<N>:ro`, `storage:disk<N>:rw` | `storage/unlock` / `lock` of disk N (N = 0..1) |
 
     ## TLS required (418)
 
@@ -303,7 +300,7 @@ info:
     406, 409, 418, and the reply was not marked "close" (501, bad Content-Length
     400, the 400 for a folded header line or an over-long `Origin` (1.3.1), 413, upload
     errors, 503, `defrag/start` 202, the 200 of `install_fw`, `usbmode`,
-    `reboot`, `shutdown`, `POST system/config` with `wipeout`, DIAG `wipe_config`). So 401, 403, 405, 411,
+    `reboot`, `shutdown`, `POST system/config` with `wipeout`). So 401, 403, 405, 411,
     412, 413, 414 and all 5xx always close (405 / 414 are sent before the headers are
     parsed, so `Connection: keep-alive` is never seen). "Whole body read" is tracked only for JSON
     POST bodies (GET / DELETE / OPTIONS count as read), so every reply sent before a POST
@@ -324,7 +321,7 @@ info:
     |---|---|
     | Status line | `HTTP/1.1 <code> <reason>` (418: empty reason) |
     | Success body | JSON object, or no body. `Content-Type: application/json; charset=utf-8` on every API reply (also 204 and errors). Exceptions: `GET /api/logger/<id>` streams the log file as `text/plain`; static files have the MIME type of their extension. |
-    | Error body | **empty** (`Content-Length: 0`). The status code is the only error information. Exceptions: some 500 replies of `GET /api/system/config/attestation` (PPA `atecc_1` .. `atecc_5`) and `POST /api/system/config/attestation` (`atecc_6`) carry a short tag as the body (still labelled `application/json`, not valid JSON); `GET /api/system/defrag/start` 409 carries the JSON reclaim report; `POST /api/system/config` 400 / 406 / 409 carry its JSON reply (`"updated": false`); DIAG `GET /api/system/upgrade/install_bl` 400 / 500 carry `{"hash": ...}`; DIAG `upload_bootldr` 505 carries a plain-text tag. |
+    | Error body | **empty** (`Content-Length: 0`). The status code is the only error information. Exceptions: some 500 replies of `GET /api/system/config/attestation` (PPA `atecc_1` .. `atecc_5`) and `POST /api/system/config/attestation` (`atecc_6`) carry a short tag as the body (still labelled `application/json`, not valid JSON); `GET /api/system/defrag/start` 409 carries the JSON reclaim report; `POST /api/system/config` 400 / 406 / 409 carry its JSON reply (`"updated": false`). |
     | Always | `Content-Length`, `Content-Type`, `Connection`, `Cache-Control: no-store, no-cache`, `X-Content-Type-Options: nosniff` |
     | Never | `Server`, `X-Powered-By` or any other software / version banner |
     | Over TLS | `Strict-Transport-Security: max-age=15552000` when HSTS is enabled (config `http_option_hsts`; **factory default off**) |
@@ -343,19 +340,18 @@ info:
     | 400 | Bad input: body not JSON, required field missing or of the wrong type, bad base64 / hex, wrong decoded length, value out of range, invalid path argument; bad `Content-Length` or `Content-Length: 0`; invalid upload file name; non-JSON POST on EPA; folded header line or `Origin` over 256 chars (connection closed), JSON body with more than 128 structural tokens or nested deeper than 8 levels (1.3.1) |
     | 401 | Token missing (where required), or a sent token invalid / expired / with an `ecdh` JWT header / without `scope` / `sub` / longer than 2048 chars; auth endpoints: invalid signed request JWT or its `jti` |
     | 403 | Scope or role check failed (normally audit-logged; not the attestation `kid` check or the `storage/unlock` / `storage/lock` disk checks); RTC not set on the `/api/auth/*` endpoints that need it (not logged); policy-gated features |
-    | 404 | Path not found (unknown path, wrong method, query string on an exact route, PPA-only / DIAG route in another build, unknown suffix of a prefix route); object (KID / key / log file) not found; static file not found |
+    | 404 | Path not found (unknown path, wrong method, query string on an exact route, PPA-only route in another build, unknown suffix of a prefix route); object (KID / key / log file) not found; static file not found |
     | 405 | Method other than GET / POST / DELETE / OPTIONS |
     | 406 | Operation failed (flash write of the config, crypto operation failure, upload ended early, remote-auth verification failures in `ext/token`, CBC padding); static path or query string containing `/..` or `../` |
     | 409 | State conflict: not initialised / already initialised, busy (software install or, PPA, post-init disk format - since 1.3.1 every `/api/` endpoint except `status` / `version`, see Processing order), self-test failure state (FLS), key already exists, read-only system record, repository not ready or full |
     | 411 | POST without `Content-Length` |
     | 412 | `Origin` not allowed by CORS |
-    | 413 | JSON body > 7300 B; upload without a file name or > 16 MiB; `upload_fw` >= 3 MiB; DIAG `upload_bootldr` > 128 KiB |
+    | 413 | JSON body > 7300 B; upload without a file name or > 16 MiB; `upload_fw` >= 3 MiB |
     | 414 | URI > 1024 chars |
     | 418 | TLS required (plain HTTP on keymgmt / crypto / attestation with `kid`) |
     | 500 | Internal error: memory allocation, JWT / JSON build, secure element or repository write failure |
     | 501 | `Transfer-Encoding` header present (chunked bodies not supported) |
     | 503 | Remote soft brick (FLS 0x80, check-in action `B`): on a connection that is still open every GET / POST / DELETE other than `/api/system/checkin` is refused after the CORS check; connection closed. Also `defrag/check` / `start` when the reclaim work buffers cannot be allocated |
-    | 408, 502, 504, 505 | DIAG `POST /api/system/upgrade/upload_bootldr` only (body incomplete, flash erase check, write, verify); it also uses 501 (erase failed) and 503 (no buffer) |
 
     ## Encodings
 
@@ -402,8 +398,6 @@ info:
       `<limit>` segment is new - `list` and `list/<offset>` existed in 1.2.2).
     - `GET /api/keymgmt/list/<offset>/<limit>/pubkey` (public keys in the list, policy
       `pubkey_in_list`; without the policy the segment is accepted and has no effect).
-    - DIAG: `GET /api/system/upgrade/erase_cut/<n>` and `/res_stat`; `GET /api/diag/test_b64`,
-      `/api/diag/policy_corrupt/<slot>`, `/api/diag/hang`, `/api/diag/break_kat`.
 
     Behaviour changes:
     - Token scope: exact match (was a prefix match); `scope` may be an array of up to 8
@@ -462,12 +456,6 @@ info:
       the same derivation); the wipe draws a new `DeviceKey`, from which all of them are
       derived.
 
-    New routes:
-    - DIAG only: `GET /api/diag/fault` (fault-handler reset, DEV-519),
-      `/api/diag/tear_delete/<addr>/<words>` and `/api/diag/chain_break/<addr>` (key
-      storage test aids, DEV-521 / DEV-523), `/api/diag/cfg_tear/<mode>` (configuration
-      save cut by a power loss, DEV-526).
-
     Behaviour changes:
     - Key mode `ECDH_RAW` / `ECDH_RAW,ExDSA` (flag bit 6) in `keymgmt/create` / `derive`,
       the `keymgmt/search` `mode` filter, the type string and the attestation `modes`;
@@ -506,8 +494,7 @@ info:
       power-up mode (never opened; not logged) (DEV-519).
     - Every `/api/` endpoint except `status` / `version` is 409 while software is
       installed or the disks are formatted (`upgrade/check_fw` / `check_ui` only during a
-      disk format; the DIAG routes `/api/diag/*` and `upload_bootldr` have no such check -
-      see Processing order). The upload routes accept `system:config` as
+      disk format - see Processing order). The upload routes accept `system:config` as
       well as `system:upgrade` (DEV-519).
     - `GET /api/logger/key`: `nonce_signed` signs the label `encedo-logger-key:v1:`
       followed by the nonce (was the raw nonce) (DEV-519).
@@ -1647,7 +1634,7 @@ paths:
         **Bootloader fields** (`blv`, `blk`, `bls`, `blc`) are present only when the
         bootloader footer has the same `Publisher` key as the firmware footer.
         **Release CIDs** (`fwc`, `blc`) are present only when the footer carries a CID
-        (release builds, filled by the release process); R&D / local builds have none.
+        (release builds, filled by the release process); other builds have none.
 
         **PPA / EPA:** `hwv` tells the build (`PPA rev 2.2`, `EPA rev 1.0 @<slot>`,
         `devboard`); `sd_csd`, `sd_cid` and `uis` exist only on PPA.
@@ -2574,12 +2561,10 @@ paths:
 
         | Build | `crt` | `csr` | `key` | `genuine` signer |
         |---|---|---|---|---|
-        | PPA, chip provisioned (release) | yes | - | - | ATECC608 slot 0 |
+        | PPA, chip provisioned | yes | - | - | ATECC608 slot 0 |
         | PPA, chip not provisioned | - | yes | yes | ATECC608 slot 0 |
-        | PPA, DIAG build | when provisioned | always | always | ATECC608 slot 0 |
-        | EPA, HEM attestation certificate known (release) | yes | - | never | EPA attestation key |
+        | EPA, HEM attestation certificate known | yes | - | never | EPA attestation key |
         | EPA, no certificate | - | yes | never | EPA attestation key |
-        | EPA, DIAG build | when known | always | never | EPA attestation key |
 
         - **PPA:** `crt` = the device certificate stored in the secure element
           (written once by `POST /api/system/config/provisioning`); `csr` = PKCS#10 v1
@@ -2623,7 +2608,7 @@ paths:
         - bearerAuth: []
         - {}
       x-required-scope: "any valid token when initialised; none when not initialised"
-      x-build: "All (PPA, EPA); DIAG builds always add csr (PPA also key)"
+      x-build: "All (PPA, EPA)"
       responses:
         '200':
           description: Attestation material and a genuine token.
@@ -2632,18 +2617,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/SystemAttestationGetReply'
               examples:
-                ppaDiag:
-                  summary: PPA, DIAG build (release builds return crt and genuine only)
+                ppaProvisioned:
+                  summary: PPA, chip provisioned (crt and genuine only)
                   value:
                     crt: "MIICBTCCAaugAwIBAgICAK8wCgYIKoZIzj0EAwIwQTELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHTAbBgNVBAMMFEVuY2VkbyBQUEEgRGV2aWNlIENBMCAXDTI2MDMwMjAwMDAwMFoYDzIwNTEwMzAyMDAwMDAwWjBAMQswCQYDVQQGEwJVSzETMBEGA1UECgwKRW5jZWRvIEx0ZDEcMBoGA1UEAwwTIzAxMjNhNWY2MWM5ZTJkNGJlZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPEun7kkLNMTgPS5OhOhVyF0ZtLg/st4jIdY+pbcJeMYaV0KWJmOFDkpVB2Q5mv3C8B4v/BrPqiT+nWVPjpas9ejgZEwgY4wDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wHwYDVR0jBBgwFoAU91TkFGP4b5BTMfw9MUbwkR99DGwwDgYDVR0PAQH/BAQDAgeAMC4GA1UdEQQnMCWgIwYJKwYBBAGDtycBoBYEFKUkvJfX3EHnOB6bd6TrpNWAIdl6MAoGCCqGSM49BAMCA0gAMEUCIQD0NsEnYx0itdSMpkrvpVav/oZGX3cTsFR53J88pa/5PAIgJRkcJMV8/C/zdKCgKHaTFYlU2cpu9dRzCXx7g44BiWw="
-                    csr: "MIIBWzCCAQICAQAwQDELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHDAaBgNVBAMMEyMwMTIzYTVmNjFjOWUyZDRiZWUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATxLp+5JCzTE4D0uToToVchdGbS4P7LeIyHWPqW3CXjGGldCliZjhQ5KVQdkOZr9wvAeL/waz6ok/p1lT46WrPXoGAwXgYJKoZIhvcNAQkOMVEwTzAuBgNVHREEJzAloCMGCSsGAQQBg7cnAaAWBBSlJLyX19xB5zgem3ek66TVgCHZejAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wCgYIKoZIzj0EAwIDRwAwRAIgA/2FS5hcWZXQotQPfjQw0qIr6ycWfJ3U6Rvkyct8FBQCID8WX6H3MlrXef82mNiMAaOTQlPrnqbx3VZLiGjFguDl"
-                    key: "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEk88ufkdTjl2dzo7OIKri77YgoVAYverMhaGFc4NcBl9bILBvxZ5E/eoBr8DebvCsqNTzf6d/meZCdU9BWMyeow=="
                     genuine: "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ=="
-                epaDiag:
-                  summary: EPA, DIAG build (csr next to crt, never key)
+                epaCertificate:
+                  summary: EPA, HEM attestation certificate known (crt and genuine only)
                   value:
                     crt: "MIIB8DCCAZegAwIBAgIQRZwZzrRO71z8JFwL8VATBTAKBggqhkjOPQQDAjBKMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxIjAgBgNVBAMMGUVuY2VkbyBIRU0gQXR0ZXN0YXRpb24gQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMzYxMTAxMDAwMDAwWjBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH0JlVdmlMOJzGGXyjYDBeMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFNOe7AQ29uqNV9/QGAv22+mXusQDMB8GA1UdIwQYMBaAFFH83XDGuXu6y4WCgbOdXGZtD/gkMA4GA1UdDwEB/wQEAwIHgDAKBggqhkjOPQQDAgNHADBEAiAawtRZ3OVvsOK3pZkVWXI4zhaPvdIKWNovYhrpd+ZU6gIgcCUDkFFwLPjWhlpzspQlGdS1gJengGuiQCxq6+saZa0="
-                    csr: "MIIBNDCB2wIBADBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH0JlVdmlMOJzGGXygMDAuBgkqhkiG9w0BCQ4xITAfMB0GA1UdDgQWBBTTnuwENvbqjVff0BgL9tvpl7rEAzAKBggqhkjOPQQDAgNIADBFAiEA2nsqTNHrWifu04JrEet84YZ19QocWriQkDhkABsXy1cCIEt/PNwvpTaWf6Q74mJakhoahxm+rHztyyWT+BS/bdz+"
                     genuine: "udUqydh+D6Ev05pl3TaVcT53Uig=.MTc5NDU4NjQ1OQ==.XgMKbax7cifkMWC8ZFypcBghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg=="
         '400':
           description: >-
@@ -2918,7 +2900,7 @@ paths:
         - bearerAuth: []
         - {}
       x-required-scope: "any valid token when initialised; none when not initialised"
-      x-build: "All (PPA, EPA); DIAG builds always add csr (PPA also key)"
+      x-build: "All (PPA, EPA)"
       parameters:
         - $ref: '#/components/parameters/SystemAttestationNonce'
       responses:
@@ -3093,8 +3075,7 @@ paths:
 
         **Routing:** `/api/system/upgrade*` is a **prefix** route - every GET path starting with
         `/api/system/upgrade` goes to this handler, which compares the rest of the path exactly
-        with `/usbmode`, `/check_fw`, `/install_fw`, `/check_ui`, `/install_ui` (+ DIAG
-        `/install_bl`, `/erase_cut/<us>`, `/res_stat`). Anything else (empty rest, trailing `/`,
+        with `/usbmode`, `/check_fw`, `/install_fw`, `/check_ui`, `/install_ui`. Anything else (empty rest, trailing `/`,
         query string, unknown or build-disabled sub-path) -> 404, **after** the access check
         (and after the PPA disk-format 409 below).
 
@@ -3789,8 +3770,8 @@ paths:
         result 0 / 1, FAILED for 2 / 3 / 5 (5 = a broken chain that no reclaim pass can remove,
         1.3.1), ERROR for service mode; logged only when a reclaim was requested, recovered, or
         service mode was entered); a reclaim that can not be finished safely locks the key storage (`GET /api/system/status` -> `"defrag":"service"`,
-        recovered by Encedo with a service firmware). A RESERVED holding a foreign image (DIAG
-        bootloader staging) is overwritten. Handler `api_get_system_defrag_start()`
+        recovered by Encedo with a service firmware). A RESERVED sector holding a foreign image
+        is overwritten. Handler `api_get_system_defrag_start()`
         (api_system.c ~3341). GET, not POST (as `reboot` / `shutdown`). Exact route. The restart
         clears the bootloader reset counter first (1.3.1, DEV-517, see `reboot`).
 
@@ -7084,7 +7065,7 @@ paths:
         '503': { $ref: '#/components/responses/ServiceUnavailable' }
 
   ############################################################################
-  # STORAGE, LOGGER, DIAG
+  # STORAGE, LOGGER
   ############################################################################
 
   /api/storage/lock:
@@ -7106,7 +7087,7 @@ paths:
           `storage:disk`, the first matching value of a scope array selects the disk)
           and the role: role `M` is refused (403). Any other role, also an external
           authenticator (`sub` = base64 KID), is accepted. TLS is not required.
-        - **Disk number:** `0` or `1` (`2` = the internal volume, DEBUG builds only).
+        - **Disk number:** `0` or `1`.
         - **Locked disk:** reports no medium to the USB host (TEST UNIT READY / READ
           CAPACITY), and a raw `READ(10)` gets no medium too (1.3.1, DEV-519
           (C2): it was still served - a locked disk 1 returned decrypted sectors). A raw
@@ -7126,7 +7107,7 @@ paths:
         - Handler: `api_get_storage_lock` (api_storage.c).
       security:
         - bearerAuth: []
-      x-required-scope: "storage:disk<N> (prefix storage:disk; N = 0 or 1, 2 in DEBUG builds)"
+      x-required-scope: "storage:disk<N> (prefix storage:disk; N = 0 or 1)"
       x-build: PPA
       responses:
         '200': { description: "Disk hidden from the USB host and set read-only. Empty body." }
@@ -7171,9 +7152,6 @@ paths:
           disk format in progress) -> 401 (token) -> 403 (scope prefix `storage:disk`, role
           not `M`). TLS not required. With several `storage:disk*` values in one array
           scope the first one selects the disk (token issuance allows only one).
-        - **DEBUG builds:** disk 2 (the internal volume) is always exposed read-only,
-          also with a `:rw` scope and `/rw` (audit data `2ro`); `/rw` without a `:rw`
-          scope is still 403.
         - **Not lasting (1.3.1, DEV-519 (M17)):** an FLS failure state or a USB bus reset /
           new USB configuration (re-plug, host change or wake-up) locks disk 1 again and puts
           disk 0 back to its power-up mode - see `GET /api/storage/lock`; unlock again after it.
@@ -7182,7 +7160,7 @@ paths:
         - Handler: `api_get_storage_unlock` (api_storage.c).
       security:
         - bearerAuth: []
-      x-required-scope: "storage:disk<N>[:ro|:rw] (prefix storage:disk; N = 0 or 1, 2 in DEBUG builds)"
+      x-required-scope: "storage:disk<N>[:ro|:rw] (prefix storage:disk; N = 0 or 1)"
       x-build: PPA
       responses:
         '200': { description: "Disk exposed to the USB host, writable when the scope value ends in `:rw`, read-only otherwise. Empty body." }
@@ -7212,7 +7190,7 @@ paths:
       description: |
         As `GET /api/storage/unlock`, but explicitly asks for a writable disk. The
         matching scope value must be `storage:disk<N>:rw`; otherwise 403 (not
-        audit-logged). DEBUG builds: disk 2 stays read-only (200, audit data `2ro`).
+        audit-logged).
 
         - **Build:** PPA only. EPA: 404.
         - **Access (check order):** 409 -> 401 -> 403 (scope prefix / role `M`, audited) ->
@@ -7525,8 +7503,7 @@ paths:
         the logger has it closed, it is readable with the lines written so far).
 
         **Line format (v2, DEV-500).** The file starts with a comment line
-        `# <firmware name>` (e.g. `# Encedo nGINE FW v1.3.1`, with a `-DIAG` / `-DEBUG`
-        suffix in those builds); every other line is
+        `# <firmware name>` (e.g. `# Encedo nGINE FW v1.3.1`); every other line is
         `<seq>|<ts>|<type>|<result>|<subject>|<data>|<sig>` ending in CRLF:
         `seq` hex, counts every line of the power-up from 0 (a gap = a deleted line);
         `ts` hex unix time of the write (seconds since power-up until the RTC is set);
@@ -7560,7 +7537,7 @@ paths:
         other event or 60 s after the first handshake failure counted.
 
         **Boot events (1.3.1):** `FAULT_RESET` (type 0x38, result 1, DEV-519): the previous
-        run ended in a reset by a fault handler (e.g. `GET /api/diag/fault`) - data = fault
+        run ended in a reset by a fault handler - data = fault
         kind (1 B: 0 HardFault, 1 BusFault, 2 UsageFault, 3 NMI, 4 DebugMon, 5 MemManage,
         6 other) || PC (u32 LE); no FLS (a stack overflow sets an FLS bit instead, no
         `FAULT_RESET`). `CONFIG_RESTORED` (type 0x39, DEV-526): the device configuration
@@ -7774,7 +7751,7 @@ components:
       description: "411 - POST without a `Content-Length` header. Connection closed. Empty body."
 
     PayloadTooLarge:
-      description: "413 - JSON body larger than 7300 B, or a non-JSON (upload) POST without a `Content-Disposition` file name or larger than 16 MiB (`upload_fw`: 3 MiB; DIAG `upload_bootldr`: 128 KiB). Sent before the body is read; connection closed. Empty body."
+      description: "413 - JSON body larger than 7300 B, or a non-JSON (upload) POST without a `Content-Disposition` file name or larger than 16 MiB (`upload_fw`: 3 MiB). Sent before the body is read; connection closed. Empty body."
 
     TlsRequired:
       description: "418 - this operation requires HTTPS; the request came over plain HTTP (port 80). Status line has an empty reason phrase (`HTTP/1.1 418 `). Empty body."
@@ -7859,8 +7836,7 @@ components:
       pattern: '^(auth:ext:pair|system:config|system:upgrade|system:shutdown|logger:get|logger:del|keymgmt:list|keymgmt:search|keymgmt:get|keymgmt:del|keymgmt:gen|keymgmt:upd|keymgmt:imp|keymgmt:derive|keymgmt:use:[0-9a-fA-F]{32}|storage:disk[0-2](:ro|:rw)?)$'
       description: |
         One scope value, exact and case-sensitive. `keymgmt:use:<kid>` (32 hex; the key
-        need not exist); `storage:disk<N>[:ro|:rw]` with N 0..1 (0..2 only in a DEBUG
-        build). x509 scopes and anything else -> 400.
+        need not exist); `storage:disk<N>[:ro|:rw]` with N 0..1. x509 scopes and anything else -> 400.
 
     AuthScope:
       description: |
@@ -9376,10 +9352,10 @@ components:
           format: byte
           description: |
             Standard base64 DER PKCS#10 v1 CSR (not PEM). PPA: only on a chip that is not
-            provisioned (DIAG builds: always) - CSR of the slot 0 device key, subject
+            provisioned - CSR of the slot 0 device key, subject
             `C=UK, O=Encedo Ltd, CN=#<SE serial hex>`, SAN otherName OID
             1.3.6.1.4.1.56231.1 = SHA-1 of the slot 1 public key `04||X||Y`. EPA: only
-            without `crt` (DIAG builds: always) - CSR of the EPA attestation key, subject
+            without `crt` - CSR of the EPA attestation key, subject
             `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`.
         key:
           type: string
@@ -9577,7 +9553,7 @@ components:
         jti: c5e747b6-822e-4515-8d1f-6cc2f1b1c0f0
         device:
           hwv: PPA rev 2.2
-          fwv: Encedo nGINE FW v1.3.1-DIAG-DEBUG
+          fwv: Encedo nGINE FW v1.3.1
           blv: Encedo Secure Bootloader v2.0.2
           assurance: hard
           cc_mode: 0
@@ -9615,7 +9591,7 @@ components:
           example: EPA rev 1.0 @15
         fwv:
           type: string
-          description: Firmware name from the firmware footer, e.g. `Encedo nGINE FW v1.3.1` (R&D builds add a suffix such as `-DIAG-DEBUG`).
+          description: Firmware name from the firmware footer, e.g. `Encedo nGINE FW v1.3.1`.
         blv:
           type: string
           description: Bootloader name from the bootloader footer, e.g. `Encedo Secure Bootloader v2.0.2`. Always present; read without the Publisher check of `GET /api/system/version`, so it is also present when `/version` leaves out `blv`.
@@ -9855,7 +9831,7 @@ components:
         reserved:
           type: string
           enum: [ idle, ours, erased, foreign ]
-          description: "State of the RESERVED flash sector: `idle` (an IDLE entry - no reclaim running or requested; since 1.3.1 the configuration copy in the last 16 pages may follow it, DEV-526), `ours` (another reclaim entry: a START / COMMIT journal of an interrupted reclaim, or a REQUEST still pending), `erased` (all 0xFF), `foreign` (anything else, e.g. a DIAG bootloader image staged by `upload_bootldr`)."
+          description: "State of the RESERVED flash sector: `idle` (an IDLE entry - no reclaim running or requested; since 1.3.1 the configuration copy in the last 16 pages may follow it, DEV-526), `ours` (another reclaim entry: a START / COMMIT journal of an interrupted reclaim, or a REQUEST still pending), `erased` (all 0xFF), `foreign` (anything else)."
 
     KeyObject:
       type: object
@@ -9943,13 +9919,6 @@ components:
           type: string
           format: byte
           description: '`get` of a `CERT,GENERIC_DER` record only: the certificate DER, base64.'
-        _addr:
-          type: integer
-          description: DIAG builds only, `list` / `search` entries - flash address of the record.
-        _len:
-          type: integer
-          description: >-
-            DIAG builds only, `list` / `search` entries - record length in bytes: 1 (length octet) + 24 (KID, 32-bit type, creation time; 22 before 1.3.1, DEV-520) + key material + 6 + label + descr + 4 (CRC32; a 2 B CRC16 before 1.3.1, DEV-524), rounded up to 32 B (e.g. `AES256` with a 61 B label 128 B, with a 62 B label 160 B).
       example:
         kid: 0c1d2e3f405162738495a6b7c8d9eaf0
         created: 1794823000

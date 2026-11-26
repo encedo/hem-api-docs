@@ -1,186 +1,508 @@
 ---
 title: "Registration"
-description: "Those endpoints allow to register a external authenticator, like Encedo Mobile Authenticator."
+description: "Pair an external authenticator app with the device and prove the device identity (EncedoID) to a broker."
 ---
 
 <Roles user master={false} ext={false} />
 
-<Scope main="auth:ext:pair" alt="system:config" />
+<Scope main="auth:ext:pair" alt={["system:config"]} />
 
-## Register a new authenticator
+All three operations need a bearer token of the local User (`sub` `U`) whose scope contains exactly
+`auth:ext:pair` or `system:config` (a string or any element of the array). A Master token or a token issued to an
+external authenticator is refused with 403. Plain HTTP is allowed; both builds (PPA and EPA). The device must be
+initialised, not busy (no software install, no disk format on PPA) and not in a self-test failure state (FLS).
 
-#### Phase 1 - challenge
+Pairing takes two calls with a round trip to the app in between (see
+[Pairing an app](./index.mdx#pairing-an-app) for the parties and the whole flow):
 
-## Get the registration challenge and begin the process
+1. [`POST /api/auth/ext/init`](#postAuthExtInit) with the broker's ephemeral public key `epk`: the device returns
+   the pairing `request` JWT and its EncedoID `eid`.
+2. The app answers the `request` with its `reply` JWT; the broker assigns the pairing ID `pid`.
+3. [`POST /api/auth/ext/validate`](#postAuthExtValidate) with `pid` and `reply` within 24 h and before the next
+   reboot: the device stores the app key and returns `kid` and the confirmation `code`.
+
+[`POST /api/auth/ext/mac`](#postAuthExtMac) is independent of the pairing: it lets a broker check that it talks to
+the device that owns a given EID.
+
+## Start a pairing
 
 <Endpoint method="POST" path="/api/auth/ext/init" operationId="postAuthExtInit" />
 
-Generate a challenge to link the device with a new external authenticator.
+Step 1 of the pairing. Returns a pairing `request` JWT for the app and the device's EncedoID. The `request` is
+signed (HS256) with the X25519 shared secret of the device EID key and the `epk` you send, so whoever holds the
+private half of `epk` can check that the request comes from the device with this EID: recompute
+X25519(`epk` private key, `eid`) and verify the HMAC.
+
+The `request` carries a fresh device nonce `jti`. The app must echo it in its `reply`; the device accepts it once,
+within 24 h, and only until the next reboot. Each call creates a new `request`; an unused one simply expires. The
+RTC does not need to be set.
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN (User, scope `auth:ext:pair` or `system:config`) |
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                    | Type   | Description                 |
-| --------------------------------------- | ------ | --------------------------- |
-| `epk`<Req /> | String | Broker ephemeral public key |
+| Name | Type | Description |
+|---|---|---|
+| `epk`<Req /> | String | Ephemeral X25519 public key of the broker, standard base64 of exactly 32 bytes. Must be a usable X25519 public key; a low-order point (the key agreement fails) is refused with 400. Its string is copied into the `aud` claim of the `request` |
+
+Example:
+
+```json
+{ "epk": "DpdQ8qkpJBrl/bJ2SxcSwSKZAHfAoYrG2m1T4qM1Vhc=" }
+```
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Pairing request created">
 
 ```json
 {
-  "request": "eyJlY2RoIjoieDI1NTE5IiwidHlwIjoiSldUIiwiYWxnIjoiSFMyNTYifQ.eyJqdGkiOiI5cHM0WWlySDdUZTB0ZWZwanl6Q2NQNTYzRjhTK2daeGJCTVg5VExFQnZnPSIsImV4cCI6MTY0Nzk2MzUxMCwiYXVkIjoiL05HU0F2dTltNjRpQzc5d2FrR3ZMYzdSYlcrclhkcnVZUHVlOXYwbmZIST0iLCJpc3MiOiJmZjYvcnBncHJ3Nk9qY1BiZWRJQjVMYnN4alpxbW5mNDNKMXplSzF4ODJJPSJ9.M0gYXmgB9cpI1YF48SG5iI7OcMRxRC-uqlIHaiAFrUQ",
-  "eid": "ff6/rpgprw6OjcPbedIB5LbsxjZqmnf43J1zeK1x82I="
+  "request": "eyJlY2RoIjoieDI1NTE5IiwidHlwIjoiSldUIiwiYWxnIjoiSFMyNTYifQ.eyJqdGkiOiJHUHdIYXdjQmZUYXplZFhoSnZqU01mc1EySTdIc0tGb3hzaGxoVGtSdHJZPSIsImV4cCI6MTc5NTc3MTgwMCwiYXVkIjoiRHBkUThxa3BKQnJsL2JKMlN4Y1N3U0taQUhmQW9ZckcybTFUNHFNMVZoYz0iLCJpc3MiOiJ0UnphU2xiQTh4MzFNanI5WXQ2bjBCSFRweU9wZVB6ckdyNDJ2bFZUZkQ4PSJ9.0oGtE6ZQVTA7hoJzNkHZlDdQubQh8vUSOMwn1_t8VjQ",
+  "eid": "tRzaSlbA8x31Mjr9Yt6n0BHTpyOpePzrGr42vlVTfD8="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `epk` is missing or not a string.
+- `epk` is not strict base64, does not decode to 32 bytes, is not usable as an X25519 public key, or is a
+  low-order point (the key agreement fails).
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens or nested deeper than 8 levels.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No `Authorization` header.
+- The token is invalid, expired, or longer than 2048 characters.
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has neither `auth:ext:pair` nor `system:config` in its scope.
+- The token is not a User token (`sub` is `M`, or the token was issued to an external authenticator).
+
+The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/ext/init`.
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a self-test failure state (FLS), see [`GET /api/system/status`](../../system/version-and-status.mdx#getSystemStatus).
+- The device is not initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The JWT, the nonce for its `jti` or the JSON reply could not be created (out of memory, nonce generator
+  failure).
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (busy) → 401 (no token) → 403 (scope / role) → 400 (body, `epk`) → 500 (JWT, nonce) → 400 (key agreement with `epk`) → 500 / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `eid` | String | EncedoID, public key of the instance. |
-| `request` | String | Registration data to proxy to the external authenticator. |
+| `request` | String | Pairing request JWT for the app: header `{"ecdh":"x25519","typ":"JWT","alg":"HS256"}`, HMAC key X25519(EID private key, `epk`). Claims below |
+| `eid` | String | EncedoID: the device identity X25519 public key, base64 of 32 bytes. Constant for the device; the same value as `iss` |
+
+Claims of `request` (in the order issued):
+
+| Claim | Type | Description |
+|---|---|---|
+| `jti` | String | Device nonce, base64 of 32 bytes. The app echoes it as the `jti` of its `reply`; accepted once, within 24 h, during the current power-up |
+| `exp` | Integer | Now + 24 h, Unix time |
+| `aud` | String | The `epk` string as sent |
+| `iss` | String | EncedoID (base64 of 32 bytes): the app signs its `reply` with X25519(app private key, `iss`) |
+
+Decoded example (the reply above):
+
+```text
+# header
+{ "ecdh": "x25519", "typ": "JWT", "alg": "HS256" }
+# payload
+{
+  "jti": "GPwHawcBfTazedXhJvjSMfsQ2I7HsKFoxshlhTkRtrY=",
+  "exp": 1795771800,
+  "aud": "DpdQ8qkpJBrl/bJ2SxcSwSKZAHfAoYrG2m1T4qM1Vhc=",
+  "iss": "tRzaSlbA8x31Mjr9Yt6n0BHTpyOpePzrGr42vlVTfD8="
+}
+# signature: HMAC-SHA256 with X25519(EID private key, epk)
+```
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (subject = token `sub`, data `auth:ext:pair`) |
 
-#### Phase 2 - response
+A successful call is not logged.
 
-## Upload the registration reply and validate registration
+:::note Changed in 1.3.1
+An `epk` that is a low-order point is refused with 400 (the `request` was signed with a key computable from
+public data). A failure of the nonce generator is a 500.
+:::
+
+## Complete the pairing
 
 <Endpoint method="POST" path="/api/auth/ext/validate" operationId="postAuthExtValidate" />
 
-Upload a registration reply data sent by an external authenticator.
+Step 2 of the pairing. Send the app's `reply` JWT and the pairing ID `pid` from the broker. The device verifies the
+`reply` (signature with the app key in `iss`, `jti` of an unused pairing `request`), stores the app's X25519
+public key in the key storage and returns its `kid` and a confirmation `code`.
+
+The stored record has key type `CURVE25519` (public key only, usage ECDH), the label from the `label` claim and
+the description `EXTAID` followed by the 32 `pid` bytes. That description makes it a pairing: `ext/request` seals
+the scope for it and `ext/token` accepts its `authreply`. The same app key can be paired only once (409); to pair
+it again, delete the record first.
+
+`code` is HMAC-SHA256 over the `reply` string as sent, keyed with X25519(EID private key, `epk` claim). The holder
+of the `epk` private key computes the same value with X25519(`epk` private key, EID) and compares it with `code`
+to confirm that this device accepted exactly this reply.
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN (User, scope `auth:ext:pair` or `system:config`) |
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                      | Type   | Description                               |
-| ----------------------------------------- | ------ | ----------------------------------------- |
-| `pid`<Req />   | String | Unique Pairing ID                         |
-| `reply`<Req /> | String | Reply data sent by external authenticator |
+| Name | Type | Description |
+|---|---|---|
+| `pid`<Req /> | String | Pairing ID assigned by the broker: standard base64 of exactly 32 bytes (checked after the `reply`). Stored in the key description after `EXTAID`; the `authreq` of `ext/request` addresses the app by it |
+| `reply`<Req /> | String | Reply JWT of the app: HS256 with the header member `"ecdh":"x25519"`, HMAC key X25519(app private key, EID). Claims below |
+
+Claims of `reply` (other claims are ignored):
+
+| Claim | Type | Description |
+|---|---|---|
+| `iss`<Req /> | String | Public X25519 key of the app, base64 of 32 bytes: the key that is stored. The device verifies the signature with X25519(EID private key, `iss`). A value that is not a valid X25519 public key is refused (401 when the signature cannot be checked with it, 400 when the key storage rejects it) |
+| `jti`<Req /> | String | The `jti` of the pairing `request` from `ext/init`: issued during the current power-up, less than 24 h old, not used before |
+| `label`<Req /> | String | Label of the stored app key: 1 to 64 printable ASCII characters (0x20 to 0x7E); otherwise 400. Shown in the key list; it can be changed later with `keymgmt/update` |
+| `epk`<Req /> | String | The broker's ephemeral public key, base64 of 32 bytes (normally the `epk` of `ext/init`). Keys the confirmation `code` |
+| `exp` | Integer | Optional. Unix time; must not have passed |
+| `nbf` | Integer | Optional. Unix time; must not be in the future. Leave it out while the device clock may not be set |
+
+Decoded example of a `reply` (the app answering the `request` of `ext/init`):
+
+```text
+# header
+{ "alg": "HS256", "typ": "JWT", "ecdh": "x25519" }
+# payload
+{
+  "iss": "Zcwc8PhLLisztXaAf8xtl1N74dFZTMopJMdLMItQI30=",
+  "jti": "GPwHawcBfTazedXhJvjSMfsQ2I7HsKFoxshlhTkRtrY=",
+  "label": "Jane Pixel 8",
+  "epk": "DpdQ8qkpJBrl/bJ2SxcSwSKZAHfAoYrG2m1T4qM1Vhc=",
+  "iat": 1795685440
+}
+# signature: HMAC-SHA256 with X25519(app private key, EID)
+```
+
+Request:
+
+```json
+{
+  "pid": "XflTfHaXF8OGbjovfpWlCdgE3I+yrhXLwXpLVW0IdKQ=",
+  "reply": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImVjZGgiOiJ4MjU1MTkifQ.eyJpc3MiOiJaY3djOFBoTExpc3p0WGFBZjh4dGwxTjc0ZEZaVE1vcEpNZExNSXRRSTMwPSIsImp0aSI6IkdQd0hhd2NCZlRhemVkWGhKdmpTTWZzUTJJN0hzS0ZveHNobGhUa1J0clk9IiwibGFiZWwiOiJKYW5lIFBpeGVsIDgiLCJlcGsiOiJEcGRROHFrcEpCcmwvYkoyU3hjU3dTS1pBSGZBb1lyRzJtMVQ0cU0xVmhjPSIsImlhdCI6MTc5NTY4NTQ0MH0.dP4Qt3yxZaOdW5TAUJRTCOnMMxOAD7DSuKehXjbfaCk"
+}
+```
+
+:::warning
+The `epk` claim is checked for its format before the app key is stored, but the key agreement with it only
+afterwards. If the agreement fails (a low-order point), the answer is 400 although the app key **is already
+paired**, and no log entry is written for it. Delete the new pairing record (find it as described in
+[Managing paired apps](./index.mdx#managing-paired-apps)) before you pair the app again, or a new attempt gets 409.
+:::
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="App paired">
 
 ```json
 {
-  "kid": "42afc419dbda72636b37a2455955e095",
-  "code": "3SABMB8RqE2XH2floeEqg7obeyn/TtqK1hk/hi+4N8k="
+  "kid": "c0b675d5367e4b0303dd62e5ca34e9b2",
+  "code": "qFNRYLS6Q4NeVbXEatk2b1QzWHEEcWy2sDWV4aXaGPI="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON; `pid` or `reply` is missing or not a string.
+- `pid` is not strict base64 of exactly 32 bytes.
+- The `label` claim is missing, empty, longer than 64 characters, or contains characters outside 0x20 to 0x7E.
+- The `epk` claim is missing or not base64 of 32 bytes (nothing stored).
+- The key storage rejects the app key in `iss` (not a valid X25519 public key, for example with the top bit set).
+- The key agreement with the `epk` claim fails (a low-order point). The app key is **already stored**, see the
+  warning above.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens or nested deeper than 8 levels.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+The `pid`, `label`, `epk` and key checks come after the `jti` was accepted: the pairing `request` is used up, start
+again with `ext/init`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN, or reply not authenticated">
+
+- No `Authorization` header, or an invalid / expired token.
+- The `reply` JWT is malformed (also an empty segment, or a header or payload nested deeper than 8 levels), or its signature does not verify: the `"ecdh"` header
+  member missing, `iss` missing, not base64 of 32 bytes or unusable for X25519 (for example a low-order point),
+  or signed with another key.
+- `alg` is not HS256, `exp` has passed or `nbf` is in the future; a JWT header `iss` / `sub` / `aud` differs from
+  the claim of the same name.
+- `jti` missing or invalid, not issued during this power-up, older than 24 h, or already used.
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed. A `reply` refused for its format,
+signature or times does not use up the `jti`: a corrected `reply` can still be sent.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has neither `auth:ext:pair` nor `system:config` in its scope, or it is not a User token.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/ext/validate`.
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Writing the app key to flash failed, or the key storage could not be read for the duplicate check.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a self-test failure state (FLS), not initialised, or busy (software install, PPA disk format).
+- This app key is already paired (the same public key is stored).
+- The key storage is not ready, or there is no space left for user keys.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory while storing the key.
+- The JSON reply could not be built. The app key **is already stored**: check the key list before you retry.
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (busy) → 401 (no token) → 403 (scope / role) → 400 (body not JSON, `pid` / `reply` missing or not strings) → 401 (`reply`: format, signature, `alg`, `exp`, `nbf`) → 401 (`jti`; consumed from here on) → 400 (`pid`) → 400 (`label`) → 400 (`epk` claim format) → 409 / 400 / 406 / 500 (storing the key) → 400 (key agreement with `epk`) → 500 / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `code` | String | Confirmation code |
-| `kid` | String | Key ID of saved authenticator public key |
+| `kid` | String | KID of the stored app key, 32 lowercase hex characters (16 bytes). Use it with `keymgmt/get`, `update` and `delete`; the token from `ext/token` carries the same 16 bytes in base64 as `sub` |
+| `code` | String | Confirmation code: base64 of HMAC-SHA256(key = X25519(EID private key, `epk` claim), message = the `reply` string as received), 32 bytes |
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_AUTH_PAIRED_EXTERNAL | LOG_RESULT_OK | 200 |
+| LOG_TYPE_AUTH_PAIRED_EXTERNAL | LOG_RESULT_OK | 200 (subject = token `sub`; data = the app KID followed by the key storage counters after the write: live records and used 32-byte chunks, uint32 little-endian each, absent when the storage could not be walked) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (subject = token `sub`, data `auth:ext:pair`) |
 
-## List registered authenticators
+The pairing entry is also written when only the serialisation of the reply fails (500). It is not written for the
+400 of the `epk` key agreement or the 500 when the reply object cannot be allocated, although the app key is
+stored in both cases.
 
-### Get authentication data
+:::note Changed in 1.3
+- The pairing `jti` is single-use with a 24 h window; `label` is limited to 1 to 64 printable ASCII characters;
+  an already paired key is 409 and a rejected key 400 (406 is now only a storage failure).
+- 1.3.1: an app key that is not a valid X25519 public key is refused (it was stored); the key agreement with the
+  `epk` claim is checked; the log entry data carries the key storage counters after the KID. The description
+  prefix `EXTAID` is reserved for pairings: `keymgmt/create`, `import`, `derive` and `update` refuse it, and
+  `keymgmt/update` changes only the label of a pairing record.
+:::
+
+## Prove the device identity
 
 <Endpoint method="POST" path="/api/auth/ext/mac" operationId="postAuthExtMac" />
 
-Obtain MAC data to authenticate the device on the broker site and retrieve a list of paired authenticators.
+Lets a broker check that it is talking to the device that owns an EncedoID. The broker creates an ephemeral key
+pair and sends the public key as `epk`; the device returns a fresh nonce, its HMAC under X25519(EID private key,
+`epk`) and the `eid`. The broker computes X25519(`epk` private key, `eid`), recomputes the HMAC over the 32 nonce
+bytes and compares: only the holder of the EID private key can produce a matching `mac`.
+
+The nonce is not stored and the device does not expect it back. Nothing is changed on the device.
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN (User, scope `auth:ext:pair` or `system:config`) |
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                    | Type   | Description                 |
-| --------------------------------------- | ------ | --------------------------- |
-| `epk`<Req /> | String | Broker ephemeral public key |
+| Name | Type | Description |
+|---|---|---|
+| `epk`<Req /> | String | Ephemeral X25519 public key of the broker, standard base64 of exactly 32 bytes, usable as an X25519 public key. A low-order point (the key agreement fails) gives 500 |
+
+Example:
+
+```json
+{ "epk": "pfm+UqfcO69DRbw7ii1j57/cMAD5dQC4oh5gseQHhVE=" }
+```
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Proof generated">
 
 ```json
 {
-  "nonce": "XJ04YiV/Mh517cV0zqG+XEeCGbGNBt2PUnWcCtV7NVg=",
-  "mac": "ttyTJLTi+bguIwU9mW+5dCEy6l55YyQZZ4tq8tR8WRE=",
-  "eid": "ff6/rpgprw6OjcPbedIB5LbsxjZqmnf43J1zeK1x82I="
+  "nonce": "kPwHawgBtFfw0jhrDFCi+eUC/we+mI9nXQvdV3aNnLQ=",
+  "mac": "ZNll+jGoxy9O+bdPsyi+dgpvT+6MpuouaxubV9Vy3e4=",
+  "eid": "tRzaSlbA8x31Mjr9Yt6n0BHTpyOpePzrGr42vlVTfD8="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `epk` is missing or not a string.
+- `epk` is not strict base64 of 32 bytes, or not usable as an X25519 public key.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens or nested deeper than 8 levels.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No `Authorization` header, or an invalid / expired token. The reply carries
+  `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has neither `auth:ext:pair` nor `system:config` in its scope, or it is not a User token.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/ext/mac`.
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a self-test failure state (FLS), not initialised, or busy (software install, PPA disk format).
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The key agreement with `epk` failed (for example a low-order point).
+- The nonce or the JSON reply could not be created.
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (busy) → 401 (no token) → 403 (scope / role) → 400 (body, `epk`) → 500 / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `eid` | String | EncedoID, public key of the instance. |
-| `mac` | String | Authentication data |
-| `nonce` | String | Authentication data nonce |
+| `nonce` | String | Fresh device nonce, base64 of 32 bytes |
+| `mac` | String | Base64 of HMAC-SHA256(key = X25519(EID private key, `epk`), message = the 32 nonce bytes) |
+| `eid` | String | EncedoID: the device identity X25519 public key, base64 of 32 bytes |
+
+Verifying the proof (Node.js 18 or later):
+
+```js
+import { createHmac, createPublicKey, diffieHellman, generateKeyPairSync, timingSafeEqual } from 'node:crypto';
+
+const x25519Public = (raw) =>
+  createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), raw]), format: 'der', type: 'spki' });
+
+const { privateKey, publicKey } = generateKeyPairSync('x25519');
+const epk = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('base64');
+
+// token: a User token with auth:ext:pair or system:config
+const res = await fetch('https://my.ence.do/api/auth/ext/mac', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+  body: JSON.stringify({ epk }),
+});
+const { nonce, mac, eid } = await res.json();
+
+const key = diffieHellman({ privateKey, publicKey: x25519Public(Buffer.from(eid, 'base64')) });
+const expected = createHmac('sha256', key).update(Buffer.from(nonce, 'base64')).digest();
+const genuine = timingSafeEqual(expected, Buffer.from(mac, 'base64')); // and eid is the EncedoID you expect
+```
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (data `auth:ext:pair`) |
+
+A successful call is not logged.
+
+:::note Changed in 1.3.1
+A failure of the nonce generator is a 500 (before, unrelated bytes could be returned as `nonce`). This operation
+does not list the paired apps; use `keymgmt/search` for that (see
+[Managing paired apps](./index.mdx#managing-paired-apps)).
+:::

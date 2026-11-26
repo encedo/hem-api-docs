@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 300" role="img" aria-label="Genuine token without a nonce: SKID of the device key, T = now + 60, ECDSA P-256 by slot 0 over SHA-256 of the decimal T; the certificate is returned too."><defs><marker id="gen1-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen1-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen1-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="300" rx="6"></rect>
-<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">URL path</text>
 <rect class="lane" x="250" y="0" width="640" height="300" rx="6"></rect>
 <text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
 <rect class="lane" x="910" y="0" width="210" height="300" rx="6"></rect>

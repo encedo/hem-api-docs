@@ -15,7 +15,7 @@
 <rect class="box key" x="265" y="44" width="160" height="60" rx="4"></rect>
 <text class="bt" x="345" y="63.5" text-anchor="middle">stored key kid</text>
 <text class="bs" x="345" y="78.5" text-anchor="middle">dk from seed d ‖ z</text>
-<text class="bs" x="345" y="93.5" text-anchor="middle">(created keys only)</text>
+<text class="bs" x="345" y="93.5" text-anchor="middle">(created, no HPKE)</text>
 <polyline class="ln sec" points="425,74 470,74" marker-end="url(#kem2-sec)"></polyline>
 <text class="al sec" x="447" y="68" text-anchor="middle">dk</text>
 <rect class="box " x="470" y="44" width="400" height="100" rx="4"></rect>

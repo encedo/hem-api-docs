@@ -13,7 +13,7 @@
 <text class="bs" x="115" y="82" text-anchor="middle">32 hex (16 B KID)</text>
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#ecdh4-pub)"></polyline>
 <rect class="grp" x="8" y="100" width="214" height="168" rx="6"></rect>
-<text class="ls" x="115" y="114" text-anchor="middle">peer: exactly one of</text>
+<text class="ls" x="115" y="114" text-anchor="middle">peer: at least one of</text>
 <rect class="box chip" x="16" y="120" width="198" height="62" rx="4"></rect>
 <text class="bt" x="115" y="133" text-anchor="middle">pubkey</text>
 <text class="bs" x="115" y="148" text-anchor="middle">base64, compressed point</text>
@@ -22,7 +22,7 @@
 <text class="or" x="115" y="196" text-anchor="middle">or</text>
 <rect class="box chip" x="16" y="202" width="198" height="40" rx="4"></rect>
 <text class="bt" x="115" y="219" text-anchor="middle">ext_kid</text>
-<text class="bs" x="115" y="234" text-anchor="middle">32 hex, stored, same curve</text>
+<text class="bs" x="115" y="234" text-anchor="middle">32 hex, same curve, ECDH</text>
 <text class="nt" x="115" y="259" text-anchor="middle">both sent: ext_kid is used</text>
 <polyline class="ln pub" points="222,160 265,160" marker-end="url(#ecdh4-pub)"></polyline>
 <text class="al pub" x="243" y="154" text-anchor="middle">Q<tspan class="ss" dy="3.5">B</tspan><tspan dy="-3.5">​</tspan></text>

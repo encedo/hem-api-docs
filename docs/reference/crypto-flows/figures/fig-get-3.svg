@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 182" role="img" aria-label="Get a system record: the TLS or attested private-key DER gives its public point, a certificate gives its DER."><defs><marker id="get3-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="get3-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="get3-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 182" role="img" aria-label="Get a system record: a TLS or EPA attestation private-key DER gives its public point, a certificate gives its DER."><defs><marker id="get3-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="get3-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="get3-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="182" rx="6"></rect>
 <text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
 <rect class="lane" x="250" y="0" width="640" height="182" rx="6"></rect>
@@ -19,7 +19,7 @@
 <text class="al sec" x="447" y="68" text-anchor="middle">record</text>
 <rect class="box " x="470" y="44" width="400" height="100" rx="4"></rect>
 <text class="bt" x="670" y="76" text-anchor="middle">read system record</text>
-<text class="bs" x="670" y="91" text-anchor="middle">private-key DER (TLS, attested):</text>
+<text class="bs" x="670" y="91" text-anchor="middle">private-key DER (TLS, EPA att.):</text>
 <text class="bs" x="670" y="106" text-anchor="middle">  pubkey = compressed point</text>
 <text class="bs" x="670" y="121" text-anchor="middle">certificate: der = cert DER</text>
 <polyline class="ln out" points="870,72 920,72" marker-end="url(#get3-out)"></polyline>

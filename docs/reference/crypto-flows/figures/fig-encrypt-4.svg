@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 575" role="img" aria-label="Encrypt with a key from ECDH: K = HKDF-SHA512(Z, salt, encedo-encrypt:v1:<alg>: || ctx, key size of alg), then AES-CBC, AES-GCM or ChaCha20-Poly1305 as in ENC-1 to ENC-3."><defs><marker id="enc4-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc4-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc4-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 575" role="img" aria-label="Encrypt with a key from ECDH: K = HKDF-SHA512(Z, salt, encedo-encrypt:v1:&lt;alg&gt;: || ctx, key size of alg), then AES-CBC, AES-GCM or ChaCha20-Poly1305 as in ENC-1 to ENC-3."><defs><marker id="enc4-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc4-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc4-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="575" rx="6"></rect>
 <text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
 <rect class="lane" x="250" y="0" width="880" height="575" rx="6"></rect>
@@ -13,7 +13,7 @@
 <text class="bs" x="115" y="82" text-anchor="middle">32 hex, private ECDH key</text>
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#enc4-pub)"></polyline>
 <rect class="grp" x="8" y="100" width="214" height="168" rx="6"></rect>
-<text class="ls" x="115" y="114" text-anchor="middle">peer: exactly one of</text>
+<text class="ls" x="115" y="114" text-anchor="middle">peer: one of</text>
 <rect class="box chip" x="16" y="120" width="198" height="62" rx="4"></rect>
 <text class="bt" x="115" y="133" text-anchor="middle">pubkey</text>
 <text class="bs" x="115" y="148" text-anchor="middle">base64, compressed point</text>
@@ -64,7 +64,7 @@
 <rect class="box ref" x="825" y="58" width="290" height="110" rx="4"></rect>
 <text class="bt" x="970" y="95" text-anchor="middle">AES-CBC / GCM, ChaCha20-Poly1305</text>
 <text class="bs" x="970" y="110" text-anchor="middle">as ENC-1 / ENC-2 / ENC-3</text>
-<text class="bs" x="970" y="125" text-anchor="middle">random IV / nonce from DRBG</text>
+<text class="bs" x="970" y="125" text-anchor="middle">random IV / nonce from RNG</text>
 <text class="bs" x="970" y="140" text-anchor="middle">K used once, wiped</text>
 <polyline class="ln sec" points="800,108 825,108" marker-end="url(#enc4-sec)"></polyline>
 <text class="al sec" x="812" y="102" text-anchor="middle">K</text>

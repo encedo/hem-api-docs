@@ -11,11 +11,12 @@ Source of the developer documentation for the Encedo HEM REST API, built with
 
 | Path | Purpose |
 |---|---|
-| `docs/` | Documentation pages (Markdown/MDX). `docs/index.md` is the landing page; `docs/reference/api-reference/**` is the hand-written API reference, one `<Endpoint>` block per operation. |
-| `api/hem-api-<version>.yaml` | OpenAPI 3.0 description of the API, one file per API/firmware version. **Source of truth for API facts.** A copy of `docs/openapi.yaml` from the `encedo_firmware` repository (which is canonical) at the release tag, with the DIAG-build-only endpoints removed. |
+| `docs/` | Documentation pages of the current version (Markdown/MDX). `docs/index.md` is the landing page; `docs/reference/api-reference/**` is the hand-written API reference, one `<Endpoint>` block per operation; `docs/reference/crypto-flows/**` is the annex of crypto-flow figures. |
+| `versioned_docs/`, `versioned_sidebars/`, `versions.json` | Frozen snapshots of older versions (1.2.2), served under `/<version>/`. |
+| `api/openapi_<version>.yaml` | OpenAPI 3.0 description of the API, one file per API/firmware version. **Source of truth for API facts.** A copy of `docs/openapi.yaml` from the `encedo_firmware` repository (which is canonical) at the release tag, with the DIAG-build-only endpoints removed. |
 | `scripts/check-api-docs.mjs` | Compares the API pages with the OpenAPI file (`npm run check:api`). `scripts/check-api-docs.known-gaps.json` lists reviewed, accepted differences. |
 | `scripts/strip-diag-spec.mjs` | Removes the DIAG-build-only endpoints (tag `diag`) from a spec copied from the firmware repository. |
-| `src/components/api/`, `src/components/ContentRef.tsx` | Components used by the pages (endpoint line, method badge, roles, scope, response tabs, link cards). Registered globally in `src/theme/MDXComponents.tsx`. |
+| `src/components/api/`, `src/components/ContentRef.tsx`, `src/components/AnnexFigure.tsx` | Components used by the pages (endpoint line, method badge, roles, scope, response tabs, link cards, annex figures). Registered globally in `src/theme/MDXComponents.tsx`. |
 | `src/theme/` | Small theme overrides: page subtitle (`DocItem/Content`), card headings without icons (`DocCard/Heading`). |
 | `src/css/custom.css`, `src/fonts.ts` | Styling (Encedo palette) and self-hosted fonts (Inter, IBM Plex Mono). |
 | `static/img/` | Logo, favicon, product photos, cover image. |
@@ -57,14 +58,15 @@ If port 3000 is not reachable, use an SSH tunnel instead:
 
 ## Site structure
 
-- **Reference** at `/` (firmware 1.2.2, production endpoints). The navbar dropdown lists the API
-  versions (one today).
+- **Reference** at `/` (firmware 1.3.1, production endpoints), with the **Annex: crypto flows**
+  (`/reference/crypto-flows`). The navbar dropdown lists the API versions; older versions are frozen
+  snapshots under `/<version>/` (today `/1.2.2/`).
 - **DIAG-build-only endpoints are not published.** The firmware's OpenAPI description also covers
   endpoints that exist only in diagnostic firmware builds (`/api/diag/*`, bootloader upgrade). When a
   spec is copied or generated from the firmware repository, remove them before committing:
-  `node scripts/strip-diag-spec.mjs api/hem-api-<version>.yaml` (the checker fails on any operation
+  `node scripts/strip-diag-spec.mjs api/openapi_<version>.yaml` (the checker fails on any operation
   still tagged `diag`).
-- **API tester** at `/api-tester`: [Scalar](https://scalar.com) renders `api/hem-api-<version>.yaml`
+- **API tester** at `/api-tester`: [Scalar](https://scalar.com) renders `api/openapi_<version>.yaml`
   and can send requests from the browser directly to a device. Notes:
   - requests go from the reader's browser to the device (no proxy), so the device's CORS `origin`
     setting must allow the site origin, and the device's TLS certificate must be trusted by the browser;
@@ -81,7 +83,7 @@ If port 3000 is not reachable, use an SSH tunnel instead:
 
 - Editing pages: `docs/**`. API reference pages follow the template in [`AGENTS.md`](AGENTS.md) §3.
 - **The API changed** (same firmware version): copy the updated `docs/openapi.yaml` from the
-  `encedo_firmware` repository over `api/hem-api-<version>.yaml`, strip the DIAG-only endpoints
+  `encedo_firmware` repository over `api/openapi_<version>.yaml`, strip the DIAG-only endpoints
   (`node scripts/strip-diag-spec.mjs …`), then follow Procedure A in [`AGENTS.md`](AGENTS.md)
   (lint → `npm run check:api` → fix pages → build).
 - **A new firmware / API version**: follow Procedure B in [`AGENTS.md`](AGENTS.md) (new spec file,

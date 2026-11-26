@@ -1,115 +1,478 @@
 ---
 title: "Authentication"
-description: "Those endpoints allow to authenticate based by External Authenticator."
+description: "Log in with a paired authenticator app: request an approval of a scope and exchange the app's signed approval for a bearer token."
 ---
 
-:::info
-These two endpoints are wide open and do not need any authorization data.
-:::
+<Roles user="no token" master="no token" ext="no token" />
 
-#### Phase 1 - challenge
+<Scope />
 
-## Get a challenge
+Both operations are open: no bearer token and no scope are needed, and plain HTTP is allowed, in the PPA and EPA
+builds. The credential is the `authreply` JWT signed by a paired app. Do not send an `Authorization` header: an
+invalid or expired token in it is refused with 401 before the operation runs.
+
+Both need the device clock: while the RTC is not set they answer 403, whatever the `trusted_ts` setting (see
+[What is a check-in procedure?](../../../../preliminary/general-information.md#what-is-a-check-in-procedure)). The
+device must be initialised, not busy and not in a self-test failure state (409 otherwise). A login needs at least
+one paired app ([Registration](registration.mdx)); without one, `ext/request` still succeeds but seals the scope for
+nobody.
+
+1. [`POST /api/auth/ext/request`](#postAuthExtRequest) with a fresh ephemeral key `epk`, the wanted `scope` and
+   optionally `ctx` and `note`: the device returns the `authreq` JWT.
+2. The broker forwards the `authreq` to the paired apps. Each app opens its sealed copy of the scope, shows it with
+   the `note`, and on approval answers with an `authreply` JWT.
+3. [`POST /api/auth/ext/token`](#postAuthExtToken) with the `authreply`, before the next reboot: the device issues
+   the bearer token.
+
+## Request an approval
 
 <Endpoint method="POST" path="/api/auth/ext/request" operationId="postAuthExtRequest" />
 
-Get an authentication request data to challenge the external authenticator.
+Builds the `authreq` JWT for the paired apps. The requested scope is encrypted and MAC-ed separately for each paired
+app with a key that only the device and that app can compute, so the broker that forwards the `authreq` cannot read
+or change it. The `authreq` itself is signed with X25519(EID private key, `epk`): the holder of the `epk` private
+key can verify that it comes from the device with this EID.
+
+The scope follows the rules of the local login: one value as a string, or an array of 1 to 8 different values, at
+most one of them `storage:*` (see [`POST /api/auth/token`](../user-authentication.mdx#postAuthToken)). The values
+are sealed as one string, separated by single spaces.
+
+When the **first** `keymgmt:use:<kid>` value of the scope names a key that exists on the device, the device appends
+information about that key for the app to display, and the `authreq` lifetime is 15 min instead of 60 min. Later
+`keymgmt:use` values are not examined.
+
+`ctx` is bound to this login: it is copied into the `authreq` and covered by the MAC of its `jti`, so the
+`authreply` must carry exactly the same `ctx` and the issued token gets it. Use it to tie the token to your session
+or transaction. `note` is text for the user (for example what is going to be signed); it goes one way only, to the
+app, and is neither returned nor checked.
+
+Not audit-logged and not delayed.
 
 #### Headers
 
-| Name                                           | Type   | Description      |
-| ---------------------------------------------- | ------ | ---------------- |
-| Content-Type<Req /> | String | application/json |
+| Name | Type | Description |
+|---|---|---|
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                      | Type   | Description                     |
-| ----------------------------------------- | ------ | ------------------------------- |
-| `epk`<Req />   | String | Broker ephemeral public key     |
-| `scope`<Req /> | String | Requested access scope          |
-| `ctx` | String | Optional context — copied into the request JWT. |
-| `note` | String | Optional human-readable note — copied into the request JWT. |
+| Name | Type | Description |
+|---|---|---|
+| `epk`<Req /> | String | Ephemeral X25519 public key of the broker, standard base64 of exactly 32 bytes, a usable X25519 public key and not a low-order point. Becomes `aud` of the `authreq` and its HMAC peer key. Use a new key for every request |
+| `scope`<Req /> | String or Array | Requested scope: one value as a string, or an array of 1 to 8 different values with at most one `storage:*`. Values exact and case-sensitive, for example `keymgmt:list`, `keymgmt:use:<32 hex>`, `storage:disk1:rw`. Missing, `""`, `[]`, another type or an invalid value: 400 |
+| `ctx` | String | Optional context, 1 to 64 bytes of UTF-8 (bytes, not characters). Copied into the `authreq` and bound into its `jti`; the `authreply` must carry the same value. Present but not a string (also `null`), empty or longer: 400 |
+| `note` | String | Optional text for the app to show, 1 to 128 bytes of UTF-8. Copied into the `authreq`; not bound, not returned, not checked. Present but not a string, empty or longer: 400 |
+
+Example:
+
+```json
+{
+  "epk": "een2cB1EkleoYNHpKvPmrnnz33M69a8Ubjcttg7lfEg=",
+  "scope": ["keymgmt:list", "keymgmt:use:5f0c9e2a7b41d3886e10a4c2b9d75e13"],
+  "ctx": "session-4711",
+  "note": "Sign invoice 2026-11/042"
+}
+```
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Authentication request built">
 
 ```json
 {
-  "authreq": "eyJlY2RoIjoieDI1NTE5IiwidHlwIjoiSldUIiwiYWxnIjoiSFMyNTYifQ.eyJpc3MiOiJmZjYvcnBncHJ3Nk9qY1BiZWRJQjVMYnN4alpxbW5mNDNKMXplSzF4ODJJPSIsImF1ZCI6Ik56bzNtUlpmN3YwRGhpN2dobkdPY3R0Qk42SFJqVGRhUG4vc1hhc3k3alU9IiwiaWF0IjoxNjQ3ODcxMTE3LCJleHAiOjE2NDc4NzQ3MTcsImp0aSI6ImpZUTRZdU0vUWJydEdvRElRdUNTUW1zdjdNek9sNytKM3ExRjdYM25CN2s9Iiwic2NvcGUiOnsiTC9EenNjUXJ0dGo4S0Y4QTE1WjFVbkJwaXdjTUdudXZTRy94cUlwOXI0UT0iOiJBL3loTmp2ZldFOGdOMU5FSElSR1hEVFFpeVdENlY4YzRyL0o3dCtDOE1nWUxpT3Y2SEpXUWplbmJueFU3aGZkRCJ9fQ.yiE_kG3FA4h-2MXO3r00WyS1ScbHijR6VBdNxKz1uTI",
-  "epk": "Nzo3mRZf7v0Dhi7ghnGOcttBN6HRjTdaPn/sXasy7jU="
+  "authreq": "eyJlY2RoIjoieDI1NTE5IiwidHlwIjoiSldUIiwiYWxnIjoiSFMyNTYifQ.eyJpc3MiOiJ0UnphU2xiQTh4MzFNanI5WXQ2bjBCSFRweU9wZVB6ckdyNDJ2bFZUZkQ4PSIsImF1ZCI6ImVlbjJjQjFFa2xlb1lOSHBLdlBtcm5uejMzTTY5YThVYmpjdHRnN2xmRWc9IiwiaWF0IjoxNzk1Njg5MDAwLCJleHAiOjE3OTU2ODk5MDAsImp0aSI6IktBb0lhd2tCWC9PSU16WVlUbHp6WHpNc2JjWStzQzNMVFNWM1BDWUlwazA9IiwiY3R4Ijoic2Vzc2lvbi00NzExIiwibm90ZSI6IlNpZ24gaW52b2ljZSAyMDI2LTExLzA0MiIsInNjb3BlIjp7IlhmbFRmSGFYRjhPR2Jqb3ZmcFdsQ2RnRTNJK3lyaFhMd1hwTFZXMElkS1E9IjoiQTdPeVhtS1pkUkFXRXh6clBFeXIyY1ZJQ0szTnQyTXFlMzdkSWR4UDdxT3MxTUdDWkU0U0J6dmc5VGt0S3lJSTVIcC9RZUVPR29qUDFJR2RnSXV3VnN1OGVqNnpPSFRBMGlsdHNtOGIwL1dhRk9aYVQ0TlBWZzJqMGxwbnBXblphdXJYVnpIcWhkeUZ6U1AzaGVnMWszT2tpem1hS0Jrd2JTTWZMQk9kMnplNllRdlRBODd6aVFnSm1VUU53WVdYayJ9fQ.vfOktppKbaQUfFAW839WTsgj5i06rfjx6OCWy0uOyC0",
+  "epk": "een2cB1EkleoYNHpKvPmrnnz33M69a8Ubjcttg7lfEg="
 }
 ```
 
+The `authreq` `scope` claim is `{}` when no app is paired (the call still succeeds).
+
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="403" title="Clock RTC not set" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON.
+- `epk` missing, not a string, not strict base64 of 32 bytes, not a valid X25519 public key, or a low-order point
+  (the key agreement fails).
+- `ctx` present but not a string, empty or longer than 64 bytes; `note` present but not a string, empty or longer
+  than 128 bytes.
+- `scope` missing, `""`, `[]`, of another type, with an invalid or duplicate value, more than 8 values, or more
+  than one `storage:*` value.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens or nested deeper than 8 levels.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid. No token is needed: do not send one. The reply
+  carries `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- The RTC has not been set since power-up. Run a [check-in](../../system/checkin.mdx) first.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/ext/request`.
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is in a self-test failure state (FLS), see [`GET /api/system/status`](../../system/version-and-status.mdx#getSystemStatus).
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory, or the nonce for the `jti`, the JWT or the JSON reply could not be created.
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (RTC not set) → 409 (not initialised) → 409 (busy) → 409 (FLS) → 400 (body not JSON, `epk`, `ctx`, `note`, `scope`, in that order) → 500 (memory) → 400 (key agreement with `epk`) → 500 (nonce) / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `authreq` | String | Authentication request |
-| `epk` | String | Broker ephemeral public key |
+| `authreq` | String | Authentication request JWT for the apps: header `{"ecdh":"x25519","typ":"JWT","alg":"HS256"}`, HMAC key X25519(EID private key, `epk`). Claims below |
+| `epk` | String | The request `epk`, base64 of 32 bytes |
 
-#### Phase 2 - response
+Claims of `authreq` (in the order issued):
 
-## Post authentication data
+| Claim | Type | Description |
+|---|---|---|
+| `iss` | String | EncedoID of the device, base64 of 32 bytes |
+| `aud` | String | The broker `epk` |
+| `iat` | Integer | Issue time, Unix time |
+| `exp` | Integer | `iat` + 3600, or `iat` + 900 when the first `keymgmt:use:<kid>` value names an existing key. The app is expected to refuse an expired `authreq`; `ext/token` itself accepts the answer for 24 h (the `jti` window) |
+| `jti` | String | Device nonce, base64 of 32 bytes. The `authreply` must echo it. With `ctx`, its MAC also covers the `ctx`. Its first 4 bytes (little-endian issue time) give the `upt` of the issued token, and it is the input of the per-app key derivation |
+| `ctx` | String | The request `ctx`, when given |
+| `note` | String | The request `note`, when given |
+| `scope` | Object | One member per paired app (the first 8 found in the key storage): name = base64 of the app's 32-byte `pid`, value = the sealed scope `"A"` + base64(ciphertext ‖ 32-byte MAC). `{}` when no app is paired. An app whose key agreement fails gets no member |
+
+Decoded example (the reply above, one paired app; the `keymgmt:use` key exists, so `exp` = `iat` + 900):
+
+```text
+# header
+{ "ecdh": "x25519", "typ": "JWT", "alg": "HS256" }
+# payload
+{
+  "iss": "tRzaSlbA8x31Mjr9Yt6n0BHTpyOpePzrGr42vlVTfD8=",
+  "aud": "een2cB1EkleoYNHpKvPmrnnz33M69a8Ubjcttg7lfEg=",
+  "iat": 1795689000,
+  "exp": 1795689900,
+  "jti": "KAoIawkBX/OIMzYYTlzzXzMsbcY+sC3LTSV3PCYIpk0=",
+  "ctx": "session-4711",
+  "note": "Sign invoice 2026-11/042",
+  "scope": {
+    "XflTfHaXF8OGbjovfpWlCdgE3I+yrhXLwXpLVW0IdKQ=": "A7OyXmKZdRAWExzrPEyr2cVICK3Nt2Mqe37dIdxP7qOs1MGCZE4SBzvg9TktKyII5Hp/QeEOGojP1IGdgIuwVsu8ej6zOHTA0iltsm8b0/WaFOZaT4NPVg2j0lpnpWnZaurXVzHqhdyFzSP3heg1k3OkizmaKBkwbSMfLBOd2ze6YQvTA87ziQgJmUQNwYWXk"
+  }
+}
+# signature: HMAC-SHA256 with X25519(EID private key, epk)
+```
+
+#### Sealed scope
+
+For each paired app the device computes, with the app's stored public key:
+
+1. K = HMAC-SHA256(key = X25519(EID private key, app public key), message = the 32 `jti` bytes).
+2. ciphertext = AES-128-CBC(key = K\[0..15\], IV = K\[16..31\], plaintext padded with 1 to 16 bytes, each holding
+   the pad length, as in PKCS#7).
+3. mac = HMAC-SHA256(key = K, message = the unpadded plaintext).
+4. value = `"A"` + base64(ciphertext ‖ mac).
+
+The plaintext is the requested values separated by single spaces. When key information is added, it follows a
+`#`: base64 of `{"t":"<key type, 4 hex digits>","l":"<label>"}` of the first `keymgmt:use` key. That JSON is cut to 63
+characters (a label longer than about 44 characters is truncated) and the label is not JSON-escaped, so an app
+should parse it leniently. For the example above the plaintext is:
+
+```text
+keymgmt:list keymgmt:use:5f0c9e2a7b41d3886e10a4c2b9d75e13#eyJ0IjoiZjQxNiIsImwiOiJJbnZvaWNlIHNpZ25pbmcifQ==
+```
+
+where the suffix decodes to `{"t":"f416","l":"Invoice signing"}`.
+
+The app computes K with X25519(app private key, EID) and opens its value (Node.js 18 or later):
+
+```js
+import { createDecipheriv, createHmac, timingSafeEqual } from 'node:crypto';
+
+// shared = X25519(app private key, EID): 32 bytes; jti and sealed from the authreq payload
+export function openSealedScope(shared, jti, sealed) {
+  if (!sealed.startsWith('A')) throw new Error('unknown scheme');
+  const raw = Buffer.from(sealed.slice(1), 'base64');
+  const ct = raw.subarray(0, raw.length - 32), mac = raw.subarray(raw.length - 32);
+  const k = createHmac('sha256', shared).update(Buffer.from(jti, 'base64')).digest();
+  const d = createDecipheriv('aes-128-cbc', k.subarray(0, 16), k.subarray(16, 32));
+  const plain = Buffer.concat([d.update(ct), d.final()]);
+  if (!timingSafeEqual(createHmac('sha256', k).update(plain).digest(), mac)) throw new Error('bad MAC');
+  const [values, info] = plain.toString('utf8').split('#');
+  return { scope: values.split(' '), keyInfo: info && Buffer.from(info, 'base64').toString('utf8') };
+}
+```
+
+To approve, the app returns its sealed value **unchanged** as the `scope` claim of the `authreply`.
+
+#### Log entries
+
+Not audit-logged.
+
+:::note Changed in 1.3
+- `scope` is a string or an array of up to 8 values with the rules of the local login (it was any string); `ctx`
+  is bound into the `jti` (the `authreply` must carry it); `note` is new. Only the first `keymgmt:use` value is
+  examined for the key information.
+- 1.3.1: a low-order `epk` is refused with 400 (the `authreq` was signed with a key computable from public data);
+  an app whose key agreement fails gets no sealed value; a nonce generator failure is a 500.
+:::
+
+## Exchange the approval for a token
 
 <Endpoint method="POST" path="/api/auth/ext/token" operationId="postAuthExtToken" />
 
-Post authentication data signed by an external authenticator.
+Send the `authreply` JWT that a paired app returned for an `authreq`. The device checks the signature with the app
+key in `iss`, finds the pairing by `pid`, checks that `iss` is the stored key of that pairing and that the `jti` is
+an unused `authreq` nonce bound to the same `ctx`, then opens the sealed `scope` and issues a bearer token for it.
+
+One `authreq` gives one token: its `jti` is used up by the first `authreply` that passes the issuer and `jti`
+checks, and a second `authreply` for the same `authreq` (also from another app) gets 401. A refused signature,
+`exp`, `ctx`, `pid` or `iss` does **not** use up the `jti`, so the right `authreply` can still be sent. Once the
+`jti` has been accepted it stays used, also when the request then fails (406 for the scope, 500).
+
+The scope of the token is the one the app sealed, after the `#` key information is removed. It must pass the
+rules of the local login (1 to 8 valid values, no duplicate, at most one `storage:*`), otherwise 406.
+
+Replies after the JSON is parsed (200, 401, 406, 500) take at least 500 ms; after more than 3 failures the minimum
+is 1500 ms until a success arrives more than 15 s after the last failure. The failure counter is device-wide and
+separate from the local login. 400, 403 and 409 are neither delayed nor counted.
 
 #### Headers
 
-| Name                                           | Type   | Description      |
-| ---------------------------------------------- | ------ | ---------------- |
-| Content-Type<Req /> | String | application/json |
+| Name | Type | Description |
+|---|---|---|
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
 
 #### Request Body
 
-| Name                                          | Type   | Description                                       |
-| --------------------------------------------- | ------ | ------------------------------------------------- |
-| `authreply`<Req /> | String | Authentication data to be validated by the device |
+| Name | Type | Description |
+|---|---|---|
+| `authreply`<Req /> | String | Approval JWT signed by the paired app: HS256 with the header member `"ecdh":"x25519"`, HMAC key X25519(app private key, EID). Claims below |
+
+Claims of `authreply` (other claims are ignored):
+
+| Claim | Type | Description |
+|---|---|---|
+| `iss`<Req /> | String | The app's X25519 public key, base64 of 32 bytes. The device verifies the signature with X25519(EID private key, `iss`), and `iss` must be exactly the stored key of the pairing `pid` (406 otherwise) |
+| `jti`<Req /> | String | The `jti` of the `authreq`, base64 of 32 bytes: issued during this power-up, less than 24 h old, not used before |
+| `pid`<Req /> | String | Pairing ID of the approving app, base64 of exactly 32 bytes: the name of its member in the `authreq` `scope` |
+| `scope`<Req /> | String | The app's sealed value from the `authreq` `scope` object, unchanged: `"A"` + base64(ciphertext ‖ 32-byte MAC) |
+| `ctx` | String | The `ctx` of the `ext/request`, exactly; absent when the request had none. A different, missing, added or invalid `ctx` gives 401. Copied into the token |
+| `exp` | Integer | Optional. Must not have passed (401). Becomes the token `exp`, at most now + 12 h. Absent, not a number or exactly -1: the token lives 5 min; any other value of 0 or less counts as expired (401) |
+| `nbf` | Integer | Optional. Must not be in the future (401) |
+| `actx` | Object | Optional login context declared by the app (see below). Copied 1:1 into the token when it is a JSON object of at most 128 characters serialised; otherwise silently dropped |
+
+Members of `actx` (documented by the authenticator app; the device does not check them):
+
+| Member | Type | Description |
+|---|---|---|
+| `v` | Integer | Version of the app login context |
+| `lock` | String | App lock configured on the phone: `bio+pin`, `pin` or `none` |
+| `uva` | Integer | Seconds since the user last unlocked the app |
+| `aos` | String | Phone operating system: `android` or `ios` |
+| `app` | String | App version + `+` + commit, at most 32 characters |
+| `hw` | String | Where the app key lives: `sb` StrongBox, `tee` TEE, `sw` software, `kc` iOS Keychain |
+| `uvm` | String | How this approval was confirmed: `bio` biometric prompt, `pin` prompt that also takes the PIN, `none` no prompt |
+
+Decoded example of an `authreply` (the app approving the `authreq` above):
+
+```text
+# header
+{ "alg": "HS256", "typ": "JWT", "ecdh": "x25519" }
+# payload
+{
+  "iss": "Zcwc8PhLLisztXaAf8xtl1N74dFZTMopJMdLMItQI30=",
+  "jti": "KAoIawkBX/OIMzYYTlzzXzMsbcY+sC3LTSV3PCYIpk0=",
+  "pid": "XflTfHaXF8OGbjovfpWlCdgE3I+yrhXLwXpLVW0IdKQ=",
+  "scope": "A7OyXmKZdRAWExzrPEyr2cVICK3Nt2Mqe37dIdxP7qOs1MGCZE4SBzvg9TktKyII5Hp/QeEOGojP1IGdgIuwVsu8ej6zOHTA0iltsm8b0/WaFOZaT4NPVg2j0lpnpWnZaurXVzHqhdyFzSP3heg1k3OkizmaKBkwbSMfLBOd2ze6YQvTA87ziQgJmUQNwYWXk",
+  "ctx": "session-4711",
+  "iat": 1795689025,
+  "exp": 1795692625,
+  "actx": { "v": 1, "lock": "bio+pin", "uva": 12, "aos": "android", "app": "1.0.19+f2e77e5", "hw": "sb", "uvm": "bio" }
+}
+# signature: HMAC-SHA256 with X25519(app private key, EID)
+```
+
+Request:
+
+```json
+{
+  "authreply": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImVjZGgiOiJ4MjU1MTkifQ.eyJpc3MiOiJaY3djOFBoTExpc3p0WGFBZjh4dGwxTjc0ZEZaVE1vcEpNZExNSXRRSTMwPSIsImp0aSI6IktBb0lhd2tCWC9PSU16WVlUbHp6WHpNc2JjWStzQzNMVFNWM1BDWUlwazA9IiwicGlkIjoiWGZsVGZIYVhGOE9HYmpvdmZwV2xDZGdFM0kreXJoWEx3WHBMVlcwSWRLUT0iLCJzY29wZSI6IkE3T3lYbUtaZFJBV0V4enJQRXlyMmNWSUNLM050Mk1xZTM3ZElkeFA3cU9zMU1HQ1pFNFNCenZnOVRrdEt5SUk1SHAvUWVFT0dvalAxSUdkZ0l1d1ZzdThlajZ6T0hUQTBpbHRzbThiMC9XYUZPWmFUNE5QVmcyajBscG5wV25aYXVyWFZ6SHFoZHlGelNQM2hlZzFrM09raXptYUtCa3diU01mTEJPZDJ6ZTZZUXZUQTg3emlRZ0ptVVFOd1lXWGsiLCJjdHgiOiJzZXNzaW9uLTQ3MTEiLCJpYXQiOjE3OTU2ODkwMjUsImV4cCI6MTc5NTY5MjYyNSwiYWN0eCI6eyJ2IjoxLCJsb2NrIjoiYmlvK3BpbiIsInV2YSI6MTIsImFvcyI6ImFuZHJvaWQiLCJhcHAiOiIxLjAuMTkrZjJlNzdlNSIsImh3Ijoic2IiLCJ1dm0iOiJiaW8ifX0.WPrDTdPunrm-oV2wTNiU8KmFOHlnih8s91TJ5DpU5pM"
+}
+```
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful">
+<ResponseCode code="200" title="Token issued">
 
 ```json
 {
-  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6ImtleW1nbXQ6bGlzdCIsInN1YiI6IlFxL0VHZHZhY21Ock42SkZXVlhnbFE9PSIsImlhdCI6MTY0Nzg3MTEyMiwiZXhwIjoxNjQ3ODcyMDIwLCJqdGkiOiJrb1E0WXNDZjNMNGlUcmwycHk2Zzd0M2p2Vjlwd3dzSXI2Ly9GOTZPZllJPSJ9.u7lVd5B6CZxmM3Sch9HVBa5-MRadhDlNnCaCTeBq2DY"
+  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6WyJrZXltZ210Omxpc3QiLCJrZXltZ210OnVzZTo1ZjBjOWUyYTdiNDFkMzg4NmUxMGE0YzJiOWQ3NWUxMyJdLCJzdWIiOiJ3TFoxMVRaK1N3TUQzV0xseWpUcHNnPT0iLCJpYXQiOjE3OTU2ODkwMjcsImV4cCI6MTc5NTY5MjYyNSwianRpIjoiUXdvSWF3b0JIb2hyN3lSZ1doNVJ2d0FHSmNIRGxjejBsNjRKUEpweFdNaz0iLCJjdHgiOiJzZXNzaW9uLTQ3MTEiLCJvcmciOiJodHRwczovL2FwcC5leGFtcGxlLmNvbSIsInVwdCI6NTEzMCwidiI6MSwiYWN0eCI6eyJ2IjoxLCJsb2NrIjoiYmlvK3BpbiIsInV2YSI6MTIsImFvcyI6ImFuZHJvaWQiLCJhcHAiOiIxLjAuMTkrZjJlNzdlNSIsImh3Ijoic2IiLCJ1dm0iOiJiaW8ifX0.R1LOBQAGHiQhQXTtmyOzvy6pNdWG1nMN1RgeSjEFesw"
+}
+```
+
+The decoded `token` (header `{"typ":"JWT","alg":"HS256"}`; the call was made with `Origin: https://app.example.com`):
+
+```json
+{
+  "scope": ["keymgmt:list", "keymgmt:use:5f0c9e2a7b41d3886e10a4c2b9d75e13"],
+  "sub": "wLZ11TZ+SwMD3WLlyjTpsg==",
+  "iat": 1795689027,
+  "exp": 1795692625,
+  "jti": "QwoIawoBHohr7yRgWh5RvwAGJcHDlcz0l64JPJpxWMk=",
+  "ctx": "session-4711",
+  "org": "https://app.example.com",
+  "upt": 5130,
+  "v": 1,
+  "actx": { "v": 1, "lock": "bio+pin", "uva": 12, "aos": "android", "app": "1.0.19+f2e77e5", "hw": "sb", "uvm": "bio" }
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Argument authreply not authenticated" />
-<ResponseCode code="403" title="Clock RTC not set" />
-<ResponseCode code="406" title="Issuer not found" />
-<ResponseCode code="409" title="Conflict" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `authreply` is missing or not a string.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens or nested deeper than 8 levels.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+Not delayed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Argument authreply not authenticated">
+
+- The `authreply` JWT is malformed (also an empty segment, or a header or payload nested deeper than 8 levels), or its signature does not verify: the `"ecdh"` header
+  member missing, `iss` missing, not base64 of 32 bytes or unusable for X25519 (for example a low-order point),
+  or not signed by that key.
+- `alg` is not HS256, `exp` has passed or `nbf` is in the future; a JWT header `iss` / `sub` / `aud` differs from
+  the claim of the same name.
+- `ctx` differs from the `ctx` of the `ext/request`, is missing, was added, or is not a string of 1 to 64 bytes.
+  The `jti` is **not** used up: the correct `authreply` can still be sent.
+- `jti` missing, not base64 of 32 bytes, not issued by this device during this power-up, older than 24 h, or
+  already used (another `authreply` for this `authreq` was accepted).
+- An `Authorization` header with an invalid token was sent (not delayed).
+
+The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- The RTC has not been set since power-up. Run a [check-in](../../system/checkin.mdx) first.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/ext/token`.
+- PPA: a non-JSON POST (treated as an upload) with an acceptable file name; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Remote verification failed">
+
+Before the `jti` check (the `jti` is not used up):
+
+- `pid` missing, not base64 of exactly 32 bytes, or no app is paired with this `pid` (for example it was unpaired).
+- `iss` is not exactly the stored public key of that pairing.
+
+After the `jti` check (the `jti` is used up; start again with `ext/request`):
+
+- The key agreement with the stored app key failed.
+- `scope` missing or not a string, not starting with `A`, bad base64, ciphertext shorter than one AES block or not
+  whole blocks, decryption failed, padding not 1 to 16, or MAC mismatch (for example the value of another app or
+  of another `authreq`).
+- The decrypted scope breaks the scope rules: empty, more than 8 values, an invalid or duplicate value, more than
+  one `storage:*`, or values not separated by single spaces.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is in a self-test failure state (FLS).
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The token or the JSON reply could not be built (out of memory, nonce generator failure). The `jti` is used up:
+  start again with `ext/request`.
+- Out of memory for the request path or the body buffer (nothing was processed; not delayed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (RTC not set) → 409 (not initialised) → 409 (busy) → 409 (FLS) → 400 (body not JSON, `authreply` missing / not a string) → 401 (JWT format, signature with `iss`, `alg`, `exp`, `nbf`) → 401 (`jti` format; `ctx` format) → 406 (`pid`) → 406 (no pairing for `pid`) → 406 (`iss` ≠ stored key) → 401 (`jti` MAC with the `authreply` `ctx`, 24 h window, single use; consumed from here on) → 406 (key agreement) → 406 (`scope`: scheme, length, padding, MAC, scope rules) → 500 / 200.
+
+</details>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `token` | String | JWT access token (refered as JWT_TOKEN) |
+| `token` | String | Bearer JWT (HS256, signed with the per-boot session key). Send it as `Authorization: Bearer <token>`. Valid until its `exp`, the next reboot or a remote lock (check-in action `L`) |
+
+Claims of the issued token (in the order issued):
+
+| Claim | Type | Description |
+|---|---|---|
+| `scope` | String or Array | The approved values with the `#` key information removed: one value as a string, several as an array (whatever type was requested) |
+| `sub` | String | Base64 of the 16-byte KID of the app key: the same bytes as the hex `kid` of `ext/validate`. Role ExtAuth |
+| `iat` | Integer | Issue time, Unix time |
+| `exp` | Integer | The `authreply` `exp`, at most now + 12 h; now + 5 min when the `authreply` has none. Not limited by the `authreq` lifetime |
+| `jti` | String | Fresh device nonce identifying the token (not checked when the token is used) |
+| `ctx` | String | The `ctx` of the `ext/request`; absent when none was given |
+| `org` | String | The `Origin` header of this `ext/token` call; absent without the header or when longer than 128 characters |
+| `upt` | Integer | Device uptime in seconds when the `authreq` was issued, derived from the issue time in its `jti`. [Attestation](../../system/attestation.mdx#postSystemConfigAttestation) reports `auth.age` = uptime − `upt`: an upper bound on the time since the approval, as long as the RTC was not moved in between (a clock moved forward gives `upt` 0, a clock moved back understates the age) |
+| `v` | Integer | Version of the login context, `1` |
+| `actx` | Object | The `actx` of the `authreply`, when accepted |
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_AUTH_SUCCESS_EXTERNAL | LOG_RESULT_OK | 200 |
+| LOG_TYPE_AUTH_SUCCESS_EXTERNAL | LOG_RESULT_OK | 200 (subject = base64 app KID, data = the granted scope, values separated by spaces). Not written when the token cannot be built (500) |
+
+Failures are not logged.
+
+:::note Changed in 1.3
+- `ctx` must match the `ext/request` (401, the `jti` is kept); the token `ctx` is the requested one. One
+  `authreq` gives one token. The token carries `org`, `upt`, `v` and `actx`.
+- 1.3.1: the `jti` is used up only after the `pid` / `iss` check (before, an `authreply` signed with any key used it
+  up); the decrypted scope must pass the scope rules (406; before, it was issued unchecked); the token lifetime is
+  at most 12 h and 5 min without `exp` (was uncapped / 60 s); a token that cannot be built is a 500 (was 200 with
+  an empty object).
+:::

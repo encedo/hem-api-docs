@@ -1,6 +1,65 @@
 ---
 title: "Cryptography operations"
+description: "Operations that use the keys stored in the device: MACs, one-time passwords, signatures, key agreement, key derivation, encryption and key wrapping, HPKE, post-quantum KEMs and signatures, and random numbers."
 ---
 
-<DocCardList />
+These endpoints run cryptographic operations inside the device with keys stored in it. A key is referenced by its
+Key ID `kid` (32 hex characters); private and secret keys never leave the device, only the results do. Keys are made
+with [Key management](../key-management/index.mdx): created or derived in the device, or imported as public keys of
+other parties.
 
+| Page | Operations | Use it to |
+|---|---|---|
+| [HMAC](hmac.mdx) | `POST /api/crypto/hmac/hash`, `/hmac/verify` | Compute and verify HMACs with a stored HMAC key, or keyed by ECDH with a peer key |
+| [OTP (HOTP / TOTP)](otp.mdx) | `POST /api/crypto/hmac/otp` | Compute and verify one-time passwords with a seed that never leaves the device |
+| [ExDSA](exdsa.mdx) | `POST /api/crypto/exdsa/sign`, `/exdsa/verify` | Sign and verify with ECDSA (P-256, P-384, P-521, secp256k1) and EdDSA (Ed25519, Ed448) |
+| [ECDH](ecdh.mdx) | `POST /api/crypto/ecdh` | Agree on a shared secret with a peer key, returned hashed, expanded with HKDF or (when allowed) raw |
+| [KDF](kdf.mdx) | `POST /api/crypto/kdf` | Derive key material from a stored HMAC key (HKDF, NIST SP 800-108 counter mode) |
+| [Encryption](encryption/index.mdx) | `POST /api/crypto/cipher/encrypt`, `/decrypt`, `/wrap`, `/unwrap` | Encrypt short data (AES, ChaCha20-Poly1305) and wrap key material (NIST SP 800-38F) |
+| [Post-Quantum Cryptography](post-quantum-cryptography/index.mdx) | `POST /api/crypto/pqc/mlkem/*`, `/pqc/xwing/*`, `/pqc/mldsa/*` | Post-quantum key encapsulation (ML-KEM, hybrid X-Wing) and signatures (ML-DSA) |
+| [HPKE](hpke.mdx) | `POST /api/crypto/hpke/seal`, `/hpke/open` | Encrypt a message to a public key and open it in the device (RFC 9180; DHKEM, ML-KEM and X-Wing suites) |
+| [Random](random.mdx) | `GET /api/crypto/random`, `/random/{n}` | Get 1..8192 random bytes from the device's DRBG |
+
+OTP, KDF, X-Wing, HPKE and Random are new since 1.2.2.
+
+## Common rules
+
+- **Access.** A bearer token whose `scope` contains `keymgmt:use:<kid>` for the key `kid`, matched exactly and
+  case-sensitively (the string, or one of the first 8 values of an array). X-Wing and HPKE with X-Wing need the
+  scope of `ext_kid` too; a peer key `ext_kid` of HMAC, ECDH and the cipher operations needs none. A master token
+  (role `M`) is refused. Exceptions: Random needs no scope and accepts every role, the master role included (and no
+  token at all before the initialisation); an HPKE seal to a public key given in the request needs no scope but still
+  refuses a master token. See [Users, roles and access scope](../../../preliminary/general-information.md#users-roles-and-access-scope).
+- **Transport.** HTTPS only: a request over plain HTTP is answered with 418. The device must be initialised (409
+  otherwise; Random also works before the initialisation). Every operation is available in both builds (PPA and
+  EPA). See [Protocol](../../../preliminary/protocol.md#tls-required).
+- **Encoding and limits.** Requests are JSON (`Content-Type: application/json`) of at most 7300 bytes (413). Binary
+  fields are strict base64 (RFC 4648 §4, `+/` alphabet, `=` padding, no whitespace, never base64url); messages are
+  limited to about 2 KB after decoding (2048 bytes for most fields; each page gives the exact limit). See [Encoding](../../../preliminary/protocol.md#encoding) and
+  [Request limits](../../../preliminary/protocol.md#request-limits).
+- **Verify operations** (`hmac/verify`, `hmac/otp` with `code`, `exdsa/verify`, `pqc/mldsa/verify`) answer 200
+  whenever the request is valid and return the result in `verified`: an invalid MAC, code or signature is **not** an
+  HTTP error. Always read the field.
+- **Errors.** In general 400 for a malformed request or an unsuitable key, 403 for a missing scope or a refused role,
+  404 for an unknown key, 406 when the operation itself fails, 409 for the device state, 500 for an internal failure.
+  The exact mapping differs per operation (for example `hmac/hash` answers 406 also for an unknown key); each page
+  lists the causes per operation. See [Status codes](../../../preliminary/general-information.md#status-codes).
+- **Audit log.** Every operation except Random writes an audit entry (OK, FAILED or ERROR), also for a 400 of a
+  malformed body or `kid` found before the scope check; a scope or role failure writes `LOG_TYPE_FAILED_SCOPE_CHECK`.
+  Requests refused for the device state (409), a missing token (401) or plain HTTP (418) are not logged. Each page
+  lists its entries.
+  See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+## Crypto flows
+
+The annex [Crypto flows](../../crypto-flows/index.mdx) shows, for every variant of every operation, which request field
+becomes which input of the primitive, what stays inside the device and what is returned:
+[ECDH](../../crypto-flows/ecdh.mdx), [KDF](../../crypto-flows/kdf.mdx),
+[Encryption and key wrapping](../../crypto-flows/cipher.mdx), [HMAC and OTP](../../crypto-flows/hmac-otp.mdx),
+[ExDSA](../../crypto-flows/exdsa.mdx), [ML-KEM, X-Wing, ML-DSA](../../crypto-flows/post-quantum.mdx),
+[HPKE](../../crypto-flows/hpke.mdx) and [Random](../../crypto-flows/random.mdx). Each operation block in this section
+links its figures under "Crypto flows".
+
+## Pages in this section
+
+<DocCardList />

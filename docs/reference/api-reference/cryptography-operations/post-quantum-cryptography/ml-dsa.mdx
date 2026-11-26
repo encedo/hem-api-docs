@@ -1,36 +1,105 @@
 ---
 title: "ML-DSA"
-description: "These two basic cryptography operations allow the calculation and verification of the ML-DSA signatures."
+description: "Creates and verifies ML-DSA-44 / -65 / -87 signatures (FIPS 204) with keys stored in the device: pure ML-DSA, HashML-DSA and external μ."
 ---
 
 <Roles user master={false} ext />
 
 <Scope main="keymgmt:use:<KID>" />
 
-where `<KID>` is a Key ID as a 32-character hexadecimal string
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent. A master token
+(role `M`) is refused even with that scope.
 
-## Sign
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+`msg`, `ctx` and `sign` are strict base64 (RFC 4648 §4, `+/` alphabet with `=` padding, no whitespace, never
+base64url). See [Encoding](../../../../preliminary/protocol.md#encoding).
+:::
 
-### Sign a message
+ML-DSA (FIPS 204, the former CRYSTALS-Dilithium) is a post-quantum digital signature algorithm. Create a key pair with
+[`POST /api/keymgmt/create`](../../key-management/create-a-key.mdx#postKeymgmtCreate) (type `MLDSA44`, `MLDSA65` or
+`MLDSA87`); the private key never leaves the device, and its public key is read with
+[`GET /api/keymgmt/get/{kid}`](../../key-management/get-a-public-key.mdx#getKeymgmtGetKid). Signatures verify with
+any FIPS 204 implementation (for example OpenSSL 3.5), and signatures made elsewhere verify here with a public key
+imported with [`POST /api/keymgmt/import`](../../key-management/import-a-key.mdx#postKeymgmtImport).
 
-<Endpoint method="POST" path="/api/crypto/pqc/mldsa/sign" operationId="cryptoMldsaSign" />
+| Key type (`alg`) | NIST category | Public key (`pubkey`) | Signature `sign` |
+|---|---|---|---|
+| MLDSA44 | 2 | 1312 bytes | 2420 bytes |
+| MLDSA65 | 3 | 1952 bytes | 3309 bytes |
+| MLDSA87 | 5 | 2592 bytes | 4627 bytes |
 
-Return an ML-DSA signature of the given message.
+**What is signed** depends on `mode` (see [Possible `mode` values](#possible-mode-values)):
+
+- **Pure ML-DSA** (`ML-DSA`, the default): `msg` is the message itself, at most 2048 bytes
+  ([DSA-1](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-1)).
+- **HashML-DSA** (`HashML-DSA-SHA256` / `-SHA384` / `-SHA512`, FIPS 204 §5.4, PKCS#11 `CKM_HASH_ML_DSA`): `msg` is
+  the digest of the message computed by the client; the signature covers the hash OID and `ctx`. It verifies only as
+  HashML-DSA with the same hash, not as pure ML-DSA ([DSA-2](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-2)).
+- **External μ** (`ML-DSA-mu`, FIPS 204 Algorithm 7 line 6): `msg` is μ, 64 bytes, computed by the client as
+  μ = SHAKE256(SHAKE256(pk, 64) ‖ 0x00 ‖ len(ctx) ‖ ctx ‖ message, 64), where pk is the public key of the signing key
+  and len(ctx) one byte. The result is an **ordinary pure ML-DSA signature** of the full message: any verifier checks
+  it as pure ML-DSA. Use it for messages larger than 2 KB (documents, images, firmware)
+  ([DSA-3](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-3)).
+
+`ctx` is the FIPS 204 context string (1..255 bytes; absent = empty context). It binds the signature to an application
+domain: the verifier must present the same `ctx`. With `ML-DSA-mu` the context is already inside μ, so `ctx` is not
+allowed.
+
+:::note
+Signing is hedged: each signature uses fresh randomness from the device DRBG, so two signatures of the same message
+differ (both verify). ML-DSA operations are serialised in the device: a request waits up to 30 s for the ML-DSA
+engine and is answered with 409 when it does not get it (for signing, a timeout while the key is loaded gives 404).
+:::
+
+## Sign a message
+
+<Endpoint method="POST" path="/api/crypto/pqc/mldsa/sign" operationId="postCryptoPqcMldsaSign" />
+
+Signs `msg` with the stored ML-DSA private key `kid` and returns the signature and the parameter set of the key. The
+key must be an ML-DSA-44, -65 or -87 key pair generated in the device; a public key (imported) and other key families
+are refused with 400.
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                    | Type   | Description                                             |
-| --------------------------------------- | ------ | ------------------------------------------------------- |
-| `ctx`                                   | String | Base64 encoded additional context data (max. 255 bytes) |
-| `kid`<Req /> | String | Key ID, 32 chars hex string                             |
-| `msg`<Req /> | String | Data message to sign (max. 2048 bytes)                  |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-DSA private key, 32 hex characters (either case; the scope must use the same spelling). A key pair of type `MLDSA44`, `MLDSA65` or `MLDSA87` generated in the device; anything else → 400 after the lookup. |
+| `msg`<Req /> | String | Strict base64, decoded 1..2048 bytes: the message (`ML-DSA`), the digest, exactly 32 / 48 / 64 bytes (`HashML-DSA-SHA256` / `-SHA384` / `-SHA512`), or μ, exactly 64 bytes (`ML-DSA-mu`). Missing, not a string, empty, not strict base64, too long or not fitting `mode` → 400. |
+| `ctx` | String | FIPS 204 context, strict base64, decoded 1..255 bytes; absent = empty context. Present but not a string (also `null`), empty, not strict base64 or too long → 400. Not allowed with `ML-DSA-mu` (400). |
+| `mode` | String | What `msg` is, see [Possible `mode` values](#possible-mode-values); default `ML-DSA`. Case-sensitive; not a string or another value → 400. |
+
+Unknown fields are ignored.
+
+#### Request examples
+
+Pure ML-DSA with a context:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "SGVsbG8gTUwtRFNB",
+  "ctx": "ZW5jZWRvLWN0eA=="
+}
+```
+
+HashML-DSA over a SHA-256 digest computed by the client:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "mode": "HashML-DSA-SHA256",
+  "msg": "3qW3DCPWzVKtkg7J4xvuUiHbgXJW0KqAmbDwQecr5qA="
+}
+```
 
 #### Response status code
 
@@ -39,91 +108,315 @@ Return an ML-DSA signature of the given message.
 
 ```json
 {
-  "sign": "4IzdVAZlsNHaUXGNaPMUg139TwnW5QB7WvVKA...22JTTnCHuZ1Z6sc2Hvz3WETWJ0ePKUVRJ5HzxDQ==",
-  "alg": "MLDSA44"  
+  "alg": "MLDSA65",
+  "sign": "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"
 }
 ```
 
+`sign` has the signature size of the key's parameter set (3309 bytes for ML-DSA-65).
+
 </ResponseCode>
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS (https) connection required" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, empty, not strict base64 or longer than 2048 bytes decoded.
+- `ctx` is present but not a string, empty, not strict base64 or longer than 255 bytes decoded.
+- `mode` is not a string or not one of the [listed values](#possible-mode-values).
+- `msg` is not 32 / 48 / 64 bytes for `HashML-DSA-SHA256` / `-SHA384` / `-SHA512`, or not 64 bytes for `ML-DSA-mu`;
+  `ctx` is sent with `ML-DSA-mu`.
+
+Rejected by the operation (audit result FAILED):
+
+- The key is not an ML-DSA key pair generated in the device (an imported public key, another key family).
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid`, or its record cannot be read from the key storage.
+- The ML-DSA engine stayed busy for 30 s while the private key was being loaded (keys stored in seed form are
+  regenerated under the engine lock); retry later.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The ML-DSA signing failed (also the randomness for the hedged `ML-DSA-mu` signature).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when `kid` is looked up.
+- The ML-DSA engine stayed busy for 30 s at the signing step; retry later.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the signature buffer or the reply.
+- The DRBG could not be initialised.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `ctx` → `mode`, then the `msg` length and `ctx` rules of
+the mode) → key lookup (404 / 409; 404 also for an engine timeout while the key is loaded) → 400 (key type) → 500
+(signature buffer / DRBG) → 409 (ML-DSA engine busy for 30 s) → 406 (signing) → 200.
+
+</details>
+
+#### Possible `mode` values
+
+| Value | `msg` is | Signature |
+|---|---|---|
+| ML-DSA | The message, 1..2048 bytes (default) | Pure ML-DSA, with `ctx` |
+| HashML-DSA-SHA256 | SHA-256 digest of the message, exactly 32 bytes | HashML-DSA with SHA-256, with `ctx`; verifies only as HashML-DSA-SHA256 |
+| HashML-DSA-SHA384 | SHA-384 digest, exactly 48 bytes | HashML-DSA with SHA-384, with `ctx` |
+| HashML-DSA-SHA512 | SHA-512 digest, exactly 64 bytes | HashML-DSA with SHA-512, with `ctx` |
+| ML-DSA-mu | μ computed by the client (context included), exactly 64 bytes; no `ctx` | Pure ML-DSA signature of the original message |
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `sign` | String | Base64 encoded signature |
-| `alg` | String | ML-DSA algorithm type represented by the `kid` |
+| `alg` | String | Parameter set of the key: `MLDSA44`, `MLDSA65` or `MLDSA87`. |
+| `sign` | String | Signature, base64: 2420 bytes (ML-DSA-44), 3309 bytes (ML-DSA-65) or 4627 bytes (ML-DSA-87). |
 
-#### Possible `alg` values
-
-| Algorithm | Description                      |
-| --------- | -------------------------------- |
-| MLDSA44   | Regarding FIPS 204 ML-DSA-44 key |
-| MLDSA65   | Regarding FIPS 204 ML-DSA-65 key |
-| MLDSA87   | Regarding FIPS 204 ML-DSA-87 key |
+:::note Changed in 1.3
+- New field `mode` with HashML-DSA and external μ (`ML-DSA-mu`).
+- An unknown key is answered with 404 and a key that is not an ML-DSA private key with 400 (1.2.2: 406 for both); a
+  busy ML-DSA engine and a key storage that is not ready with 409.
+- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_OK | 200; data: the KID |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_FAILED | 400 (key type), 404, 406, 409 (key storage, engine busy), 500 (signature buffer, DRBG) |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_SIGN | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
 
-## Verify
+A 500 for the reply allocation is not logged; a 500 while encoding the reply comes after the `OK` entry. 401, 418
+and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
 
-### Verify the message signature
+#### Crypto flows
 
-<Endpoint method="POST" path="/api/crypto/pqc/mldsa/verify" operationId="cryptoMldsaVerify" />
+- [DSA-1. Pure ML-DSA](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-1)
+- [DSA-2. HashML-DSA](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-2)
+- [DSA-3. External μ](../../../crypto-flows/post-quantum.mdx#fig-mldsa-sign-3)
 
-Verify the signature of the given message.
+## Verify a signature
+
+<Endpoint method="POST" path="/api/crypto/pqc/mldsa/verify" operationId="postCryptoPqcMldsaVerify" />
+
+Verifies the ML-DSA signature `sign` of `msg` with the stored key `kid`. The key is any ML-DSA-44, -65 or -87 key with
+a public part: a key pair made in the device, or a public key imported with
+[`POST /api/keymgmt/import`](../../key-management/import-a-key.mdx#postKeymgmtImport) to verify signatures made
+elsewhere. `mode`, the `msg` lengths and the `ctx` rules are those of [sign](#postCryptoPqcMldsaSign); `ctx` must
+equal the context used for signing. With `ML-DSA-mu` an ordinary pure ML-DSA signature is verified from μ.
+
+:::warning Read the verified field
+A valid request is answered with 200 whether or not the signature is valid: the result is the field `verified`. An
+invalid signature is **not** an HTTP error. `false` is also returned when `sign` does not have the signature size of
+the key, and when the verification fails inside the device (for example out of memory), so `false` does not always
+mean a forged signature.
+:::
+
+:::info Body size
+The JSON body is limited to 7300 bytes (413 above). With an ML-DSA-87 signature (6172 base64 characters) only about
+780 bytes of `msg` fit. Use `ML-DSA-mu` or HashML-DSA for longer messages.
+:::
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-| Content-Type<Req />  | String | application/json  |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
 
 #### Request Body
 
-| Name                                     | Type   | Description                                            |
-| ---------------------------------------- | ------ | ------------------------------------------------------ |
-| `ctx`                                    | String | Base64 encoded additional context data (max. 64 bytes) |
-| `kid`<Req />  | String | Key ID, 32 chars hex string                            |
-| `msg`<Req />  | String | Data message to verify (max. 2048 bytes)               |
-| `sign`<Req /> | String | Signature to validate returned by `sign`               |
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-DSA key, 32 hex characters (either case; the scope must use the same spelling). A key pair or an imported public key of type `MLDSA44`, `MLDSA65` or `MLDSA87`; anything else → 400 after the lookup. |
+| `msg`<Req /> | String | As in [sign](#postCryptoPqcMldsaSign): strict base64, decoded 1..2048 bytes, length per `mode`. |
+| `sign`<Req /> | String | The signature, strict base64, decoded 1..4627 bytes. Missing, not a string, empty, not strict base64 or longer → 400; a length that is not the signature size of the key gives `verified: false`. |
+| `ctx` | String | FIPS 204 context, strict base64, decoded 1..255 bytes; must equal the signing context (absent = empty). Not allowed with `ML-DSA-mu` (400). |
+| `mode` | String | As in [sign](#possible-mode-values); default `ML-DSA`. A HashML-DSA signature needs the same HashML-DSA mode; a pure signature (also one made with `ML-DSA-mu`) verifies with `ML-DSA` over the message or with `ML-DSA-mu` over μ. |
+
+Unknown fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "SGVsbG8gTUwtRFNB",
+  "ctx": "ZW5jZWRvLWN0eA==",
+  "sign": "Oshi1097Brp1KCdB56motlaU1T3hG5fN/T0kZ/dHxgsemtmRNx3qWSeLm7Lj4jo1wqCn7UI/NuO85/IIO7HRgVgMEW8jnO+fmt/xIcCaPvTxckSlS6pRSinmFcy2/RwAH…"
+}
+```
+
+(`sign` shortened; it is the full value returned by [sign](#postCryptoPqcMldsaSign).)
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="400" title="Incorrect argument(s)" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="411" title="Protocol error - Content-Length required" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="413" title="Protocol error - request body too big" />
-<ResponseCode code="418" title="TLS connection required" />
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{ "verified": true }
+```
+
+```json
+{ "verified": false }
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` or `sign` is missing, not a string, empty, not strict base64 or too long (`msg` over 2048 bytes, `sign` over
+  4627 bytes decoded).
+- `ctx` is present but not a string, empty, not strict base64 or longer than 255 bytes decoded.
+- `mode` is not a string or not one of the [listed values](#possible-mode-values), or the length of `msg` does not
+  fit it; `ctx` is sent with `ML-DSA-mu`.
+
+Rejected by the operation (audit result FAILED):
+
+- The key is not an ML-DSA key with a public part.
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when `kid` is looked up.
+- The ML-DSA engine stayed busy for 30 s; retry later.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Request level only: the request could not be buffered (out of memory). A failure inside the verification gives
+  `verified: false`, not 500.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg`, `sign`, `ctx`, `mode`) → key lookup (404 / 409) → 400
+(key type) → 409 (ML-DSA engine busy for 30 s) → 200 (`verified`).
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `verified` | Boolean | `true`: the signature is valid for `msg`, `ctx` and `mode`. `false`: invalid, of the wrong size, or the verification failed inside the device. |
+
+:::note Changed in 1.3
+- The reply is `{"verified": true}` or `{"verified": false}` with 200 (the 1.2.2 reference: 200 without a body, and
+  406 logged for a signature that does not verify).
+- Imported ML-DSA public keys are accepted (1.2.2: only key pairs generated in the device); new field `mode`.
+- `ctx` may have up to 255 bytes, as in sign (the 1.2.2 reference gave 64).
+- Since 1.3.1 a busy ML-DSA engine (30 s) is answered with 409 (1.3.0: `verified: false`).
+- The scope must match `keymgmt:use:<kid>` exactly (1.2.2: prefix match).
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_ERROR | 400 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_FAILED | 406 |
-| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_OK | 200 |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_OK | 200 with `verified: true`; data: the KID |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_FAILED | 200 with `verified: false`; data: the KID |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_FAILED | 400 (key type), 404, 409 (key storage, engine busy); no data |
+| LOG_TYPE_CRYPTO_PQC_MLDSA_VERIFY | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [DSAV-1. Verify, Pure ML-DSA](../../../crypto-flows/post-quantum.mdx#fig-mldsa-verify-1)
+- [DSAV-2. Verify, HashML-DSA](../../../crypto-flows/post-quantum.mdx#fig-mldsa-verify-2)
+- [DSAV-3. Verify, External μ](../../../crypto-flows/post-quantum.mdx#fig-mldsa-verify-3)

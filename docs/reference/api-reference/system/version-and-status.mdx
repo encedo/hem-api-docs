@@ -1,137 +1,304 @@
 ---
 title: "Version & Status"
-description: "Two endpoints to gather general information about the device."
+description: "Two open endpoints that report the identity of the device (hardware, firmware, bootloader) and its current state (initialisation, clock, failure state, storage)."
 ---
 
+<Roles user master ext />
+
+<Scope note="No token needed" />
+
+Both endpoints are open: they need no token and no scope, work over plain HTTP, in both builds (PPA and EPA), on a
+device that is not initialised and in any failure (FLS) state except the remote soft brick (then every request
+except check-in gets 503). They are also the only `/api/` endpoints that keep answering both while a software
+install runs and while (PPA) the disks are being formatted (during an install the firmware and management app
+checks also still report their state), so use them to poll the device during those operations. Neither is
+audit-logged.
+
 :::info
-These two endpoints are wide open and do not need any authorization data, except two comments below.
+An `Authorization` header is optional here, but if one is sent the token must be valid: an invalid, expired or
+malformed token is rejected with 401 by the request dispatcher before the endpoint runs (see
+[Bearer token](../../../preliminary/general-information.md#bearer-token-jwt)). On `version` a valid token adds
+the SD card registers on an initialised PPA; on `status` it changes nothing.
 :::
+
+Both routes are exact: a query string or any suffix (`/api/system/status?x=1`) gives 404. The request-level codes
+(400, 412, 414, 501, 503) are described in [Protocol](../../../preliminary/protocol.md#processing-order).
 
 ## Get device version
 
-:::info
-`The Authorization` header is ONLY required to get information about microSD's card CSD and CID values.
-:::
-
-## System version
-
 <Endpoint method="GET" path="/api/system/version" operationId="getSystemVersion" />
 
-Get hardware and firmware version information.
+Returns the hardware revision, the firmware and bootloader names, the keys and signatures from the signed image
+footers, the release content identifiers (CIDs) of release builds and, on PPA, the hash of the installed
+management web app and the SD card registers. Use it to identify the build (`hwv` tells PPA from EPA), to check
+which firmware is installed before and after an [upgrade](upgrade/firmware/index.mdx), and to obtain `fwk`, the key
+the [check-in](checkin.mdx#getSystemCheckin) challenge refers to.
+
+The bootloader fields (`blv`, `blk`, `bls`, `blc`) are returned only when the bootloader footer carries the same
+publisher key as the firmware footer. The release CIDs (`fwc`, `blc`) are returned only when the footer holds
+one, which is the case for release builds and not for development builds.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN. Optional; any valid token (any scope, any role). On an initialised PPA it adds `sd_csd` and `sd_cid` to the reply. An invalid token gives 401. |
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Successful operation">
+<ResponseCode code="200" title="Operation successful">
+
+PPA release build, initialised, called without a token:
 
 ```json
 {
   "hwv": "PPA rev 2.2",
-  "fwv": "Encedo nGINE FW v1.2.2",
-  "fwk": "/7jPJUl1e7jKOQZoYR2PVYj7Z/yjWxUXr4cbOxT2yWY=",
-  "fws": "+m1eRKD2C67r2zMw8n8smFwMEcCXX+aU8zlTO3ZzxBtOxy10KxzscKW2qH6eS0z2BqHgbebjFgmfsAEH+/4iBg==",
-  "blv": "Encedo Secure Bootloader v2.0.1",
-  "blk": "T/BAge1QXxgu9LJ+lYDrBlfupwGZsJP26lVOLEpsd44=",
-  "bls": "jVI0DTN0drzmQFd60OnSrdlbE5Nt2JiiffypkXBENMXv+CtGHZSdoAVhF5YXlXGt2mZ1tPDuCn/SYwGTsxQxDQ==",
-  "uis": "Ah7r6v+b7A3r5CgSa6NQfW/ZHbuPC6ZPWyXz+8gLB7w="
+  "fwv": "Encedo nGINE FW v1.3.1",
+  "fwk": "un9NTSLCRnLDkS/ixTG5HICVH9wzPncpLnCKk9/ZsHc=",
+  "fws": "XgMKbax7cifkMWC8ZFypcBghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg==",
+  "fwc": "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi",
+  "blv": "Encedo Secure Bootloader v2.0.2",
+  "blk": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "bls": "7c5ee794usph3MBmjgiyW4hFzxC3A8NCv4SQrmmhyHxuJA9RI9TZZnzEZjWwiFkxr2b2lX/gIRmMcmjp8Qa4Dg==",
+  "uis": "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs="
+}
+```
+
+EPA, HEM chip in slot 3:
+
+```json
+{
+  "hwv": "EPA rev 1.0 @3",
+  "fwv": "Encedo nGINE FW v1.3.1",
+  "fwk": "un9NTSLCRnLDkS/ixTG5HICVH9wzPncpLnCKk9/ZsHc=",
+  "fws": "XgMKbax7cifkMWC8ZFypcBghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg=="
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid, for example: wrong scheme, longer than 2048
+  characters, bad signature, expired, or without `sub` / `scope`. Calling without a token is not an error here.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The reply could not be built (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
 #### Response data for successful operation
 
 | Name | Type | Description |
 |---|---|---|
-| `hwv` | String | Hardware version information. |
-| `fwv` | String | Firmware version infomation. |
-| `fwk` | String | Firmware signing public key (base64 encoded). |
-| `fws` | String | Firmware siganture (base64 encoded). |
-| `blv` | String | Bootloader version information. |
-| `blk` | String | Bootloader signing public key (base64 encoded). |
-| `bls` | String | Bootloader siganture (base64 encoded). |
-| `sd_csd` | String | (optional) Embedded microSD card CSD value (on Encedo PPA only, require valid token). |
-| `sd_cid` | String | (optional) Embedded microSD card CID value (on Encedo PPA only, require valid token). |
-| `uis` | String | (optional) Encedo Manager version hash (on Encedo PPA only). |
+| `hwv` | String | Hardware: `PPA rev 2.2`, `EPA rev 1.0 @<slot>` (slot = position of the HEM chip in the EPA module, 0..15) or `devboard`. Always present. |
+| `fwv` | String | Firmware name and version from the firmware footer, e.g. `Encedo nGINE FW v1.3.1`. Always present. |
+| `fwk` | String | base64 (32 B): the firmware's X25519 application public key from the firmware footer. The check-in challenge carries it as `aud` and it is used for the HMAC key of check-in phase 1. It is not the Ed25519 publisher key (that one is shown as `blk`). Always present. |
+| `fws` | String | base64 (64 B): firmware signature. Always present. |
+| `fwc` | String | Firmware release CID: CIDv1, multibase base32 (lower case, prefix `b`, no padding, 59 characters; a CIDv0 in the footer is shown as CIDv1 dag-pb). Only on release builds. |
+| `blv` | String | Bootloader name and version, e.g. `Encedo Secure Bootloader v2.0.2`. Only when the bootloader publisher key equals the firmware publisher key. |
+| `blk` | String | base64 (32 B): bootloader publisher (Ed25519) public key. Same condition as `blv`. |
+| `bls` | String | base64 (64 B): bootloader signature. Same condition as `blv`. |
+| `blc` | String | Bootloader release CID, same format as `fwc`. Same condition as `blv`, and only when the bootloader footer holds a CID. |
+| `sd_csd` | String | PPA only: CSD register of the embedded SD card, 32 hex characters. Only on a device that is not initialised, or when a valid token was sent. |
+| `sd_cid` | String | PPA only: CID register of the embedded SD card (model, manufacturer, serial number), 32 hex characters. Same condition as `sd_csd`. |
+| `uis` | String | PPA only: base64 (32 B) hash of the installed management web app (see [Management app](upgrade/management-app.mdx)). |
+
+:::note Changed in 1.3
+New fields `fwc` and `blc` (release CIDs). `fwk` is documented precisely: it is the X25519 application key used by
+the check-in, not the firmware publisher key.
+:::
+
+#### Log entries
+
+Not audit-logged.
 
 ## Get device status
 
-:::info
-`The Authorization` header is ONLY required to get information about statistics of the key repository memory.
-:::
-
-## System status
-
 <Endpoint method="GET" path="/api/system/status" operationId="getSystemStatus" />
 
-Get the device's online status information (including FLS state info).
+Returns a snapshot of the device state: whether it is initialised, whether HTTPS is available, the clock, the
+uptime, the chip temperature, the failure (FLS) state, problems of the audit logger and of the key storage, and on
+PPA the state of the two disks. It is the endpoint to call first when a client connects (is the device
+initialised, is the clock set, should the client switch to HTTPS) and to poll while the device is busy or after a
+reboot.
+
+Many fields are present only in a particular state and are omitted otherwise; always-present fields are `ctx`,
+`uptime`, `temp`, `fls_state` and `cc_mode`. `hostname` depends on the request `Host` header: it is omitted when
+`Host` starts with the configured host name (e.g. `my.ence.do` or `my.ence.do:443`) and returned otherwise (access
+by IP address, or no `Host` header), so a client that connected by address learns the host name this way.
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Successful operation">
+<ResponseCode code="200" title="Operation successful">
+
+PPA, initialised, RTC set, called over HTTPS:
 
 ```json
 {
   "ctx": 0,
-  "uptime": 13236,
-  "ts": "2022-03-16T18:17:27Z",
-  "time": 1647454647,
-  "storage": ["8388607:rw", "112590844:-"],
+  "uptime": 512,
+  "ts": "2026-10-25T10:00:00Z",
+  "time": 1792922400,
+  "storage": ["7811071:rw", "7811071:-"],
   "temp": 31,
-  "fls_state": 0
+  "fls_state": 0,
+  "cc_mode": 0
+}
+```
+
+EPA, not initialised, plain HTTP by IP address, RTC not set:
+
+```json
+{
+  "inited": false,
+  "https": false,
+  "hostname": "_unknown_.cloud.ence.do",
+  "ctx": 0,
+  "uptime": 37,
+  "temp": 29,
+  "fls_state": 0,
+  "cc_mode": 0
 }
 ```
 
 </ResponseCode>
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-<ResponseCode code="500" title="Internal server error" />
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid, for example: wrong scheme, longer than 2048
+  characters, bad signature, expired, or without `sub` / `scope`. The endpoint itself needs no token.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed; not audit-logged.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The reply could not be built (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
 
 #### Response data for successful operation
 
-| Name | Type |  |
+| Name | Type | Description |
 |---|---|---|
-| `ctx` | Number | Context number. |
-| `fls_state` | Number | Fail state value, default 0 as 'no errors'. |
-| `format` | String | (optional) Return during personalization, indicating embedded disk formatting state (on Encedo PPA only). |
-| `fw_upgrade` | Bool | (optional) `True` if successfully rebooted after the firmware upgrade. |
-| `inited` | Bool | (optional) `False` if the device is not personalized. |
-| `https` | Bool | (optional) `True` or `False` to indicate if HTTPS mode is available, returned only if called by HTTP endpoint. |
-| `hostname` | String | (optional) Return the device hostname if the request `Host` header is different. |
-| `repo_stats` | Object | Statistics of the key repository memory (next five data). |
-| `deleted` | Number | Number of deleted slots |
-| `fragmentation` | Number | Fragmentation (in %, ratio deleted to occupied) |
-| `freeespace` | Number | Total number of free slots |
-| `invalid` | Number | Number of invalid slots |
-| `total` | Number | Total used slots |
-| `storage` | Array of strings | Capacity and status of each embedded disks (on Encedo PPA only). |
-| `temp` | Number | Chip temperature in Celsius. |
-| `time` | Number | optional) Current Unix timestamp, returned if RTC is set. |
-| `ts` | String | (optional) Current time & date in ISO8601, returned if RTC is set. |
-| `tts` | Bool | (optional) Return `False` is option 'TrustedTime' is set to false. |
-| `uptime` | Number | Number of seconds since the device boots. |
+| `inited` | Boolean | Always `false`. Present only when the device is not initialised (see [Initialisation](../authorization/initialisation.mdx)). |
+| `https` | Boolean | Present only on a plain-HTTP connection: `true` when the HTTPS server is running, `false` when it is not (no TLS key / certificate yet, or it failed to start). |
+| `hostname` | String | The configured host name (up to 55 characters). Present only when the request `Host` header does not start with it, or when there is no `Host` header. |
+| `tts` | Boolean | Always `false`. Present only when the trusted-time option (`trusted_ts`) is off. |
+| `ctx` | Integer | Configured context value (uint32, configuration field `ctx`). Always present. |
+| `uptime` | Integer | Seconds since power-up. Always present. |
+| `ts` | String | UTC time `YYYY-MM-DDThh:mm:ssZ`. Present only when the RTC is set. |
+| `time` | Integer | Unix time in seconds. Present only when the RTC is set. |
+| `storage` | Array | PPA only: two strings, Disk 0 (plain) and Disk 1 (encrypted); see [Storage status](#storage-status-ppa). |
+| `format` | String | PPA only, while or after a disk format since power-up: `status1` pending, `status2` started, `status3` formatting Disk 0, `status4` formatting Disk 1, `done` finished. |
+| `temp` | Integer | MCU temperature in degrees Celsius. Always present. |
+| `fls_state` | Integer | Failure (FLS) state bitmask, 0 = no failure; see [FLS state bits](#fls-state-bits). Always present. |
+| `logger` | String | Present only when the audit log is not being written; see [Audit logger problems](#audit-logger-problems). |
+| `cc_mode` | Integer | Runtime self-tests that are disabled: bit set = disabled (0x01 KAT, 0x02 TRNG, 0x04 temperature, 0x08 integrity); 0 = all enabled (CC mode). Always present. |
+| `fw_upgrade` | Boolean | Always `true`. Present after a successful firmware upgrade, until the next reboot. |
+| `defrag` | String | Always `service`. Present only when a key storage reclaim could not be finished safely at boot (also when the reclaim journal holds a value out of range): the key storage is locked and key operations fail. The device has to be recovered by Encedo with a service firmware. |
+| `keystore` | String | Always `broken`. Present only when the boot found broken ranges in the key chain; see the note below. |
 
-#### Fail state values (bitmasks)
+:::warning Broken key chain (`"keystore": "broken"`)
+The key storage stays usable: every walk skips the broken ranges, up to 8 of them (with more, a walk stops at the
+next one); the keys in them are lost, all other keys work, new keys are appended. Nothing is repaired in the background, and `LOG_TYPE_STORAGE_REPAIR` / FAILED is logged at
+each such boot. [`GET /api/system/defrag/check`](storage-reclaim.mdx#getSystemDefragCheck) reports the ranges
+(`broken`, `broken_size`); [`GET /api/system/defrag/start`](storage-reclaim.mdx#getSystemDefragStart) removes them
+with a reclaim at the next boot.
+:::
 
-* 00h - no errors
-* 01h - KAT failure
-* 02h - Entropy failure
-* 04h - Temperature out of range
-* 08h - Data integrity failure
-* 10h - out of memory, malloc() failure detected
-* 20h - stack overflow detected
-* 40h - failure after check-in (locked)
-* 80h - failure after check-in (shutdown)
+#### FLS state bits
 
-#### Storage status (on Encedo PPA)
+The failure state is sticky: once a bit is set it stays until the next power-up. In any FLS state the endpoints
+that check it answer 409; `status`, `version`, `selftest`, `GET /api/system/config`, the check-in and the local
+login keep working, and [`POST /api/system/config`](configuration.mdx#postSystemConfig) works too, so a wipe-out is
+the way out of a lasting FLS state.
 
-The `storage` object is an array of two string elements, the first for Disk 0 (regular drive) and the second for Disk 1 (secure drive). Those strings are a concatenation of the disk size, which is the number of sectors (an integer), and the lock/unlock mode.
+| Bit | Meaning | Maskable by `cc_mode` |
+|---|---|---|
+| `0x01` | KAT (known-answer test, CAST) failed | yes |
+| `0x02` | TRNG entropy / health test failed; since 1.3.1 also the quick TRNG check at boot (a blank device then gets no device key) or a failed session key generation | yes, except the boot check and the session key |
+| `0x04` | Temperature out of range (only with a calibrated sensor) | yes |
+| `0x08` | Key storage integrity (a record that does not verify), configuration CRC, or a device policy word with an invalid code | key storage: yes; CRC and policy: no |
+| `0x10` | Memory allocation failure (added to the bits already set) | no |
+| `0x20` | Task stack overflow; the device restarts at once and reports the bit after that restart, for that boot | no |
+| `0x40` | Remote lock by the check-in (action `L`); replaces the whole value. The user account is refused at login until power-up and all issued tokens are invalidated | no |
+| `0x80` | Remote soft brick by the check-in (action `B`). Never seen in a reply: the device closes its listeners (no new connections) and, on a connection that is still open, answers 503 to everything except the check-in, until power-up or until a check-in `L` on such a connection replaces the value with `0x40` (the listeners stay closed) | no |
 
-Example: `["8388607:rw", "112590844:-"]` means:
+See [Check-in](checkin.mdx#postSystemCheckin) for the remote actions and [Self-test](self-test.mdx#getSystemSelftest)
+for `fls_raw`, which also keeps the failures of disabled tests.
 
-* Disk 0 size is 8388607 sectors (every 512 bytes long) and the disk is unlocked in RW mode (read & write).
-* Disk 1 size is 112590844 sectors and is locked ('-' means unavailable/locked, 'rw' means unlocked for read & write, and 'ro' means unlocked in read-only mode.
+#### Storage status (PPA)
+
+`storage` holds two strings, the first for Disk 0 (plain drive), the second for Disk 1 (encrypted drive). Each is
+`<last sector>:<mode>`: the number of 512-byte sectors minus one, then the mode.
+
+| Mode | Meaning |
+|---|---|
+| `rw` | Mounted for reading and writing |
+| `ro` | Mounted read-only |
+| `-` | Not ready or locked |
+
+Example: `["7811071:rw", "7811071:-"]` means both disks have 7811072 sectors (about 3.7 GiB); Disk 0 is mounted
+read-write, Disk 1 is locked. Before the SD card is mapped (early after power-up) the value is `0:-` (1.3.1; was
+`4294967295:-`). Within about 1 s of entering an FLS state, and after a USB bus reset or a new USB configuration,
+Disk 1 is locked and Disk 0 is put back to its power-up mode (only restricted, never opened; not logged). Unlock and lock the disks with the
+[Storage](../storage.mdx) endpoints.
+
+#### Audit logger problems
+
+| `logger` | Meaning |
+|---|---|
+| `open` | The session log file cannot be created; retried every 30 s |
+| `write` | A write or sync error; the file is reopened after 30 s |
+| `rename` | The session log could not get its time-based name and stays in `log.tmp` |
+| `mqtt` | EPA only: the MQTT broker that receives the audit log is unavailable |
+| `queue` | Events were dropped because the event queue stayed full for 5 s |
+
+Events that are lost (`open`, `write`, `mqtt`, `queue`) are reported later in the log as `LOG_TYPE_LOGGER_EVENTS_LOST`
+with their count (see
+[Audit log](../audit-log.mdx)).
+
+:::note Changed in 1.3
+New fields `cc_mode` (always present), `logger`, `defrag` and `keystore`. Note that the number in each `storage`
+string is the last sector number (sectors minus one), not the sector count as the 1.2.2 page said.
+:::
+
+#### Log entries
+
+Not audit-logged.

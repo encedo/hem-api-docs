@@ -1,139 +1,387 @@
 ---
 title: "Storage"
-description: "These endpoints controls two embedded Flash Drives - regular and encrypted, available on Encedo PPA only."
+description: "Expose the two embedded USB flash drives of Encedo PPA, the plain Disk0 and the encrypted Disk1, to the USB host, read-only or writable, and hide them again."
 ---
-
-:::warning
-Embedded Flash Drive is available on Encedo PPA only. On Encedo EPA these two endpoints are not available, response code 404 will be returned.
-:::
 
 <Roles user master={false} ext />
 
-<Scope main="storage:disk[0|1][:rw]" />
+<Scope main="storage:disk<N>[:ro|:rw]" />
 
-Example:
+The disk is chosen by the token, never by the URL: the token must carry a scope value that starts with
+`storage:disk`, followed by the disk number `N` (`0` or `1`) and optionally `:ro` or `:rw`. A writable disk needs
+`storage:disk<N>:rw`; locking needs no suffix. A master token (role `M`) is refused even with that scope; User tokens
+and external authenticators are accepted. A token can carry at most one `storage:*` value, so one token controls one
+disk.
 
-`storage:disk0:rw` - Unlock Disk0 in read/write mode or lock Disk0
+| Scope in the token | Unlock (`/api/storage/unlock`) | `/unlock/rw` | `/unlock/ro` | Lock |
+|---|---|---|---|---|
+| `storage:disk1` or `storage:disk1:ro` | Disk1 read-only | 403 | Disk1 read-only | Disk1 |
+| `storage:disk1:rw` | Disk1 writable | Disk1 writable | Disk1 read-only | Disk1 |
 
-`storage:disk1` - Unlock Disk1 in read-only mode or lock Disk1
+The same holds for `storage:disk0…` and Disk0.
+
+Get such a token with [`POST /api/auth/token`](authorization/user-authentication.mdx#postAuthToken), for example
+with `"scope": "storage:disk1:rw"`, or from a paired
+[external authenticator](authorization/external-authenticator/authentication.mdx#postAuthExtToken).
+
+:::warning
+PPA only. On Encedo EPA these endpoints do not exist and answer 404.
+:::
+
+:::info
+Plain HTTP is allowed (TLS is not required). The device must be initialised, and no software install or disk format
+may be in progress (409). Unlocking is also refused in a failure state (FLS); locking is not.
+:::
+
+Encedo PPA presents two USB mass-storage disks to its USB host:
+
+- **Disk0**, a plain (unencrypted) disk. Its power-up mode (hidden, read-only or writable) is set in the
+  configuration (`storage_mode`, see [Possible `storage_mode` values](system/configuration.mdx#possible-storage_mode-values));
+  on a device that is not initialised it is writable.
+- **Disk1**, an encrypted disk (AES-CTR or AES-XTS, also chosen by `storage_mode`). It is locked at power-up and
+  readable only after an unlock.
+
+The size of Disk0 is set by `storage_disk0size` (in sectors); Disk1 uses the remaining capacity. The current state of both disks is
+reported by [`GET /api/system/status`](system/version-and-status.mdx#getSystemStatus): `storage` has one value per
+disk, `"<sectors-1>:rw"` (exposed writable), `"<sectors-1>:ro"` (exposed read-only) or `"<sectors-1>:-"` (locked or
+not ready), for example `["7811071:rw", "7811071:-"]`.
+
+:::warning An unlock does not last
+The device locks Disk1 again, and puts Disk0 back to its power-up mode, by itself when it enters a failure state (FLS;
+within about 1 s) and on every USB bus reset or new USB configuration: a re-plug, a change of host, and usually a
+wake-up of the host from sleep. Such a lock only restricts, it never opens a disk, and it is not audit-logged (an FLS
+is logged as `NON_SECURE_STATE`). Call unlock again after it; check the `storage` field of the status when in doubt.
+:::
 
 ## Unlock a disk
 
-<Endpoint method="GET" path="/api/storage/unlock" operationId="storageUnlock" />
+<Endpoint method="GET" path="/api/storage/unlock" operationId="getStorageUnlock" />
 
-Disk number and mode (read-only or read/write) are taken from the access `scope` from JWT\_TOKEN.
+Exposes disk `N` of the token scope to the USB host. The mode follows the scope: writable when the matching scope
+value is `storage:disk<N>:rw`, read-only otherwise (`storage:disk<N>` or `storage:disk<N>:ro`). Use
+[`/api/storage/unlock/rw`](#getStorageUnlockRw) or [`/api/storage/unlock/ro`](#getStorageUnlockRo) to ask for a mode
+explicitly. Once the disk is exposed, the host sees the medium appear and can mount it; the reply has no body.
+
+```bash
+curl -i -H "Authorization: Bearer $TOKEN" https://my.ence.do/api/storage/unlock
+```
 
 #### Headers
 
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `storage:disk<N>[:ro\|:rw]` |
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
+<ResponseCode code="200" title="Operation successful">
+
+The disk is exposed to the USB host, writable when the scope value ends in `:rw`, read-only otherwise. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value starting with `storage:disk`, or it is a master token (role `M`). Audit-logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- The digit after `storage:disk` is not a disk of this device (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Characters after `/api/storage/unlock` other than `/rw` or `/ro` (`/api/storage/unlockx`, a trailing `/`,
+  `/unlock/xx`) or a query string. Checked after the scope and the disk number.
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a failure state (FLS).
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope / role) → 403 (disk
+number) → 404 (path suffix) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- An unlock is audit-logged (`STORAGE_UNLOCK`).
+- A disk number not on this device is answered with 403, an unknown path suffix with 404 (1.2.2: 406).
+- 1.3.1: the device locks Disk1 by itself in a failure state and on a USB reset (see above).
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_STORAGE_UNLOCK | LOG_RESULT_OK | 200; subject: the token role, data: `<N>ro` or `<N>rw` |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (scope / role); subject: the token role, data: `storage:disk` |
 
-## Lock a disk
+## Unlock a disk writable
 
-<Endpoint method="GET" path="/api/storage/lock" operationId="storageLock" />
-
-Disk number is taken from the access `scope` of the JWT\_TOKEN.
-
-#### Headers
-
-| Name                                            | Type   | Description       |
-| ----------------------------------------------- | ------ | ----------------- |
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
-
-#### Response status code
-
-<ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="401" title="Missing or invalid access token" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Operation failed" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
-</ResponseCodes>
-
-#### Log entries
-
-| Event | Result | Source |
-|---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
-
-## Unlock a disk read/write
-
-<Endpoint method="GET" path="/api/storage/unlock/rw" operationId="storageUnlockRw" />
+<Endpoint method="GET" path="/api/storage/unlock/rw" operationId="getStorageUnlockRw" />
 
 <Scope main="storage:disk<N>:rw" />
 
-Exposes the disk read/write regardless of the mode encoded in the access `scope`; the scope must still
-carry the `:rw` suffix, otherwise the call fails with `406`.
+As [Unlock a disk](#getStorageUnlock), but explicitly asks for a writable disk. The matching scope value must be
+`storage:disk<N>:rw`; with `storage:disk<N>` or `storage:disk<N>:ro` the call is refused with 403, and nothing is
+changed. Use it when your application writes to the disk and must not continue silently with a read-only one.
 
 #### Headers
 
 | Name | Type | Description |
 |---|---|---|
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `storage:disk<N>:rw` |
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Scope lacks :rw, or invalid slot" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
+<ResponseCode code="200" title="Operation successful">
+
+The disk is exposed to the USB host, writable. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value starting with `storage:disk`, or it is a master token (role `M`). Audit-logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- The matching scope value has no `:rw` right after the disk number (not audit-logged).
+- The disk number is not a disk of this device (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or characters after `/rw` (`/rw?x`, `/rw/`), also with a `:rw` scope. Checked after the token, the
+  scope and the disk number.
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a failure state (FLS).
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope / role) → 403 (disk
+number) → 404 (characters after `/rw`) → 403 (no `:rw`) → 200.
+
+</details>
+
+:::note Changed in 1.3
+A scope without `:rw` is answered with 403 (1.2.2: 406). A successful unlock is audit-logged.
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_STORAGE_UNLOCK | LOG_RESULT_OK | 200; subject: the token role, data: `<N>rw` |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (scope / role); subject: the token role, data: `storage:disk` |
 
 ## Unlock a disk read-only
 
-<Endpoint method="GET" path="/api/storage/unlock/ro" operationId="storageUnlockRo" />
+<Endpoint method="GET" path="/api/storage/unlock/ro" operationId="getStorageUnlockRo" />
 
-<Scope main="storage:disk<N>" />
-
-Exposes the disk read-only regardless of the mode encoded in the access `scope`.
+As [Unlock a disk](#getStorageUnlock), but always read-only, also with a `storage:disk<N>:rw` scope. Use it to let
+the host read the disk while making sure that nothing can be written, without a separate read-only token.
 
 #### Headers
 
 | Name | Type | Description |
 |---|---|---|
-| Authorization<Req /> | String | Bearer JWT\_TOKEN |
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `storage:disk<N>[:ro\|:rw]` |
 
 #### Response status code
 
 <ResponseCodes>
-<ResponseCode code="200" title="Operation successful" />
-<ResponseCode code="401" title="Missing or invalid JWT_TOKEN" />
-<ResponseCode code="403" title="Incorrect access scope" />
-<ResponseCode code="406" title="Invalid slot in scope" />
-<ResponseCode code="409" title="Incorrect internal state" />
-<ResponseCode code="412" title="Protocol error - CORS validation failed" />
+<ResponseCode code="200" title="Operation successful">
+
+The disk is exposed to the USB host, read-only. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value starting with `storage:disk`, or it is a master token (role `M`). Audit-logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- The disk number is not a disk of this device (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or characters after `/ro` (`/ro?x`, `/ro/`). Checked after the token, the scope and the disk
+  number.
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in a failure state (FLS).
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
 </ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope / role) → 403 (disk
+number) → 404 (characters after `/ro`) → 200.
+
+</details>
+
+:::note Changed in 1.3
+A disk number not on this device is answered with 403 (1.2.2: 406). A successful unlock is audit-logged.
+:::
 
 #### Log entries
 
 | Event | Result | Source |
 |---|---|---|
-| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 |
+| LOG_TYPE_STORAGE_UNLOCK | LOG_RESULT_OK | 200; subject: the token role, data: `<N>ro` |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (scope / role); subject: the token role, data: `storage:disk` |
+
+## Lock a disk
+
+<Endpoint method="GET" path="/api/storage/lock" operationId="getStorageLock" />
+
+<Scope main="storage:disk<N>" />
+
+Hides disk `N` of the token scope from the USB host and clears its writable flag. Any `storage:disk<N>` scope value
+is enough; `:rw` is not needed. Eject the disk on the host first, so that its file system is written out completely.
+
+A locked disk reports no medium to the host: it cannot be mounted, and raw reads get no medium. A raw write fails as
+write-protected. Lock Disk1 as soon as the host no longer needs it; the device also locks it by itself on a failure
+state and on a USB reset (see the warning at the top of this page).
+
+Unlike the unlock, the lock also works in a failure state (FLS), so a client can always close the encrypted disk.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `storage:disk<N>[:ro\|:rw]` |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+The disk is hidden from the USB host and set read-only. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value starting with `storage:disk`, or it is a master token (role `M`). Audit-logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- The disk number is not a disk of this device (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Any characters after `/api/storage/lock` (`/api/storage/lock/1`) or a query string: this path must match exactly.
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope / role) → 403 (disk number) → 200.
+A failure state (FLS) does not block a lock.
+
+</details>
+
+:::note Changed in 1.3
+- A lock is audit-logged (`STORAGE_LOCK`).
+- 1.3.1: works in a failure state (FLS) (1.3.0: 409).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_STORAGE_LOCK | LOG_RESULT_OK | 200; subject: the token role, data: the disk number (`0` or `1`) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 (scope / role); subject: the token role, data: `storage:disk` |
+
+The automatic locks of the device (failure state, USB reset) are not audit-logged.

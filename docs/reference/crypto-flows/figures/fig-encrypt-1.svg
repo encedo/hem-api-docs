@@ -10,21 +10,21 @@
 <text class="bl" x="240" y="320" text-anchor="middle" transform="rotate(-90 240 320)" dy="-4">TLS</text>
 <rect class="box chip " x="12" y="50" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="67" text-anchor="middle">kid</text>
-<text class="bs" x="115" y="82" text-anchor="middle">32 hex, AES key</text>
+<text class="bs" x="115" y="82" text-anchor="middle">32 hex, AES-k key</text>
 <polyline class="ln pub" points="218,70 265,70" marker-end="url(#enc1-pub)"></polyline>
 <rect class="box key" x="265" y="44" width="160" height="60" rx="4"></rect>
 <text class="bt" x="345" y="71" text-anchor="middle">stored key kid</text>
-<text class="bs" x="345" y="86" text-anchor="middle">K, AES-128/192/256</text>
+<text class="bs" x="345" y="86" text-anchor="middle">K, AES-k (= alg)</text>
 <polyline class="ln sec" points="425,74 470,74" marker-end="url(#enc1-sec)"></polyline>
 <text class="al sec" x="447" y="68" text-anchor="middle">K</text>
 <rect class="box " x="265" y="124" width="160" height="52" rx="4"></rect>
-<text class="bt" x="345" y="147" text-anchor="middle">Hash_DRBG</text>
+<text class="bt" x="345" y="147" text-anchor="middle">device RNG</text>
 <text class="bs" x="345" y="162" text-anchor="middle">random IV, 16 B</text>
 <polyline class="ln pub" points="425,150 470,150" marker-end="url(#enc1-pub)"></polyline>
 <text class="al pub" x="447" y="144" text-anchor="middle">IV</text>
 <rect class="box " x="470" y="44" width="400" height="136" rx="4"></rect>
 <text class="bt" x="670" y="101.5" text-anchor="middle">AES-k-CBC (SP 800-38A)</text>
-<text class="bs" x="670" y="116.5" text-anchor="middle">C = CBC-Enc(K[0..k/8), IV,</text>
+<text class="bs" x="670" y="116.5" text-anchor="middle">C = CBC-Enc(K, IV,</text>
 <text class="bs" x="670" y="131.5" text-anchor="middle">         PKCS#7(msg))</text>
 <rect class="box chip " x="12" y="206" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="223" text-anchor="middle">alg</text>

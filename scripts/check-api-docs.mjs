@@ -325,6 +325,8 @@ try {
 } catch {
   /* no allowlist */
 }
+// An entry with "spec" (a file name such as "openapi_1.3.1.yaml") applies only to that spec file.
+knownGaps = knownGaps.filter((g) => !g.spec || g.spec === SPEC_PATH.split('/').pop());
 const used = new Set();
 for (const f of findings) {
   const gap = knownGaps.find(

@@ -1,4 +1,5 @@
 import React, {type ReactNode} from 'react';
+import useBrokenLinks from '@docusaurus/useBrokenLinks';
 
 export type EndpointProps = {
   /** HTTP method, upper case. */
@@ -18,6 +19,12 @@ export default function Endpoint({
   operationId,
   host = 'https://my.ence.do',
 }: EndpointProps): ReactNode {
+  // The operationId is the block's anchor (`page.mdx#postCryptoEcdh`): register it so that the build's
+  // broken-anchor check knows it.
+  const brokenLinks = useBrokenLinks();
+  if (operationId) {
+    brokenLinks.collectAnchor(operationId);
+  }
   const parts = path.split(/(\{[^}]+\})/g).filter(Boolean);
   return (
     <div className="api-endpoint" id={operationId} data-operation-id={operationId}>

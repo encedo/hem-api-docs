@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 620" role="img" aria-label="Derive over ECDH into a Montgomery or Edwards key: the HKDF-SHA512 output with the info encedo-derive:v1:<type> is the private key or seed as is; only the public key and the KID leave."><defs><marker id="derive2-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="derive2-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="derive2-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 620" role="img" aria-label="Derive over ECDH into a Montgomery or Edwards key: the HKDF-SHA512 output with the info encedo-derive:v1:&lt;type&gt; is the private key or seed as is; only the public key and the KID leave."><defs><marker id="derive2-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="derive2-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="derive2-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
 <rect class="lane" x="0" y="0" width="230" height="620" rx="6"></rect>
 <text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
 <rect class="lane" x="250" y="0" width="880" height="620" rx="6"></rect>
@@ -22,8 +22,8 @@
 <text class="or" x="115" y="196" text-anchor="middle">or</text>
 <rect class="box chip" x="16" y="202" width="198" height="40" rx="4"></rect>
 <text class="bt" x="115" y="219" text-anchor="middle">ext_kid</text>
-<text class="bs" x="115" y="234" text-anchor="middle">32 hex, stored, same curve</text>
-<text class="nt" x="115" y="259" text-anchor="middle">both sent: ext_kid is used</text>
+<text class="bs" x="115" y="234" text-anchor="middle">32 hex, same curve, ECDH</text>
+<text class="nt" x="115" y="259" text-anchor="middle">both sent: 400</text>
 <polyline class="ln pub" points="222,160 435,160" marker-end="url(#derive2-pub)"></polyline>
 <text class="al pub" x="243" y="154" text-anchor="middle">Q<tspan class="ss" dy="3.5">B</tspan><tspan dy="-3.5">​</tspan></text>
 <rect class="box key" x="265" y="48" width="150" height="44" rx="4"></rect>
@@ -76,8 +76,8 @@
 <rect class="box key" x="975" y="40" width="140" height="160" rx="4"></rect>
 <text class="bt" x="1045" y="72" text-anchor="middle">new stored key</text>
 <text class="bs" x="1045" y="87" text-anchor="middle">k or s, Q</text>
-<text class="bs" x="1045" y="102" text-anchor="middle">flags PKEY +</text>
-<text class="bs" x="1045" y="117" text-anchor="middle">ECDH (X), ExDSA (Ed)</text>
+<text class="bs" x="1045" y="102" text-anchor="middle">flags PKEY + mode</text>
+<text class="bs" x="1045" y="117" text-anchor="middle">(X ECDH, Ed ExDSA)</text>
 <text class="bs" x="1045" y="132" text-anchor="middle">no ATT</text>
 <text class="bs" x="1045" y="147" text-anchor="middle">label, descr</text>
 <text class="bs" x="1045" y="162" text-anchor="middle">KID =</text>
@@ -90,7 +90,7 @@
 <text class="al pub" x="1024" y="414" text-anchor="end">label</text>
 <rect class="box chip " x="12" y="455" width="206" height="40" rx="4"></rect>
 <text class="bt" x="115" y="472" text-anchor="middle">mode</text>
-<text class="bs" x="115" y="487" text-anchor="middle">ECDH (Ed25519), HPKE (X)</text>
+<text class="bs" x="115" y="487" text-anchor="middle">ECDH, ECDH_RAW; HPKE: X only</text>
 <polyline class="ln pub" points="218,475 1060,475 1060,200" marker-end="url(#derive2-pub)"></polyline>
 <text class="al pub" x="1054" y="469" text-anchor="end">flags</text>
 <rect class="box chip " x="12" y="510" width="206" height="40" rx="4"></rect>

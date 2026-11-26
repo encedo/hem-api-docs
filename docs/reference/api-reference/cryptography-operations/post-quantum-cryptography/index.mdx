@@ -1,16 +1,43 @@
 ---
 title: "Post-Quantum Cryptography"
-description: "This section contains modern Post-Quantum Cryptography algorithms recently approved by the NIST."
+description: "Post-quantum key encapsulation (ML-KEM, FIPS 203, and the hybrid X-Wing) and post-quantum signatures (ML-DSA, FIPS 204) with keys held in the device."
 ---
 
-## Module-Lattice-Based Digital Signature Algorithm
+The device implements the post-quantum algorithms standardised by NIST, and the hybrid X-Wing KEM. All of them work
+with keys stored in the device and referenced by `kid`; private keys are generated inside the device and never leave
+it. Public keys of other parties can be imported with
+[`POST /api/keymgmt/import`](../../key-management/import-a-key.mdx#postKeymgmtImport) to encapsulate to them or to
+verify their signatures.
 
-The FIPS 204 standard specifies ML-DSA, a digital signature algorithm, resistant to quantum computers.
+| Task | Operation | Key types |
+|---|---|---|
+| Agree on a 32-byte secret, post-quantum only | [ML-KEM encaps / decaps](ml-kem.mdx) | `MLKEM512`, `MLKEM768`, `MLKEM1024` |
+| Agree on a 32-byte secret, hybrid (secure while ML-KEM **or** X25519 holds) | [X-Wing encaps / decaps](x-wing.mdx) | `MLKEM768` + `CURVE25519` |
+| Sign and verify | [ML-DSA sign / verify](ml-dsa.mdx) | `MLDSA44`, `MLDSA65`, `MLDSA87` |
+| Encrypt a message to a public key, decrypt it in the device | [HPKE seal / open](../hpke.mdx) with an ML-KEM or X-Wing suite | as ML-KEM / X-Wing, with the mode `HPKE` |
 
-<ContentRef id="reference/api-reference/cryptography-operations/post-quantum-cryptography/ml-dsa" />
+ML-KEM and X-Wing return the shared secret to the caller. When the secret must stay inside the device, use HPKE: the
+KEM secret then only keys the AEAD, and only the plaintext is returned by open.
+
+All operations need a token with the scope `keymgmt:use:<kid>` of every key they use (exact match; a master token
+is refused) and HTTPS. Key types and their public-key formats are listed in
+[Possible `type` values](../../key-management/create-a-key.mdx#possible-type-values). What each operation does inside
+the device is shown in the annex [ML-KEM, X-Wing and ML-DSA](../../../crypto-flows/post-quantum.mdx).
 
 ## Module-Lattice-Based Key-Encapsulation Mechanism
 
-The FIPS 203 standard specifies a key-encapsulation mechanism called ML-KEM, resistant to quantum computers.
+FIPS 203 ML-KEM: a sender encapsulates a fresh shared secret to a public key, the key holder decapsulates it.
 
 <ContentRef id="reference/api-reference/cryptography-operations/post-quantum-cryptography/ml-kem" />
+
+## X-Wing hybrid KEM
+
+X-Wing (draft-connolly-cfrg-xwing-kem) combines ML-KEM-768 with X25519 on two stored keys.
+
+<ContentRef id="reference/api-reference/cryptography-operations/post-quantum-cryptography/x-wing" />
+
+## Module-Lattice-Based Digital Signature Algorithm
+
+FIPS 204 ML-DSA: pure signatures, HashML-DSA over a digest and signatures from an external μ for large messages.
+
+<ContentRef id="reference/api-reference/cryptography-operations/post-quantum-cryptography/ml-dsa" />
