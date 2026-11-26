@@ -248,10 +248,116 @@ table th {
   font-size: 0.85rem;
   padding: 0.5rem 0.8rem;
 }
+.api-response-codes__common {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.85rem;
+  margin: 0 0 var(--ifm-spacing-vertical);
+}
 .api-response-codes__empty {
   color: var(--ifm-color-emphasis-600);
   font-style: italic;
   margin: 0;
+}
+
+/* ---------------------------------------------------------------- annex: crypto-flow figures */
+/* Colours of the SVG figures in docs/reference/crypto-flows/figures (class names as drawn by the
+   firmware repository's docs/tools/annex), for the light and the dark theme. */
+.annex-figure,
+.annex-legend {
+  --annex-fg: #17202b;
+  --annex-muted: #5b6676;
+  --annex-soft: #6f7a8a;
+  --annex-lane: #eef0f3;
+  --annex-box: #ffffff;
+  --annex-line: #a3adba;
+  --annex-secret: #b4410f;
+  --annex-out: #1d5fbf;
+  --annex-sans: var(--ifm-font-family-base);
+  --annex-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+}
+[data-theme='dark'] .annex-figure,
+[data-theme='dark'] .annex-legend {
+  --annex-fg: #e6e9ee;
+  --annex-muted: #9aa4b2;
+  --annex-soft: #8893a1;
+  --annex-lane: #1c222a;
+  --annex-box: #252c35;
+  --annex-line: #5c6775;
+  --annex-secret: #f08a4b;
+  --annex-out: #6ea8ff;
+}
+.annex-figure {
+  margin: 0.5rem 0 1.25rem;
+}
+.annex-figure__scroll {
+  overflow-x: auto;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 6px;
+  padding: 8px;
+}
+.annex-figure svg.flow {
+  display: block;
+  width: 100%;
+  min-width: 760px;
+  height: auto;
+}
+.annex-figure figcaption {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.85rem;
+  margin-top: 0.35rem;
+}
+.annex-figure .lane { fill: var(--annex-lane); }
+.annex-figure .lh { font: 600 12px var(--annex-sans); letter-spacing: 0.06em; text-transform: uppercase; fill: var(--annex-fg); }
+.annex-figure .ls { font: 400 10.5px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .box { fill: var(--annex-box); stroke: var(--annex-line); stroke-width: 1; }
+.annex-figure .box.key { stroke: var(--annex-secret); stroke-width: 1.5; }
+.annex-figure .box.out { stroke: var(--annex-out); stroke-width: 1.5; }
+.annex-figure .box.dash,
+.annex-figure .box.ref { stroke-dasharray: 4 3; }
+.annex-figure .box.gate { stroke: var(--annex-muted); stroke-width: 1.2; }
+.annex-figure .box.const { fill: var(--annex-lane); stroke: var(--annex-muted); stroke-width: 1.2; }
+.annex-figure .bc { font: 600 12px var(--annex-mono); fill: var(--annex-secret); }
+.annex-figure .bt { font: 600 12px var(--annex-mono); fill: var(--annex-fg); }
+.annex-figure .bs { font: 400 11px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .ss { font-size: 75%; }
+.annex-figure .ln { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
+.annex-figure .ln.pub { stroke: var(--annex-soft); }
+.annex-figure .ln.sec { stroke: var(--annex-secret); stroke-width: 2.5; }
+.annex-figure .ln.out { stroke: var(--annex-out); stroke-width: 2; }
+.annex-figure .mk.pub { fill: var(--annex-soft); }
+.annex-figure .mk.sec { fill: var(--annex-secret); }
+.annex-figure .mk.out { fill: var(--annex-out); }
+.annex-figure .al { font: 500 11px var(--annex-mono); }
+.annex-figure .al.pub { fill: var(--annex-muted); }
+.annex-figure .al.sec { fill: var(--annex-secret); }
+.annex-figure .al.out { fill: var(--annex-out); }
+.annex-figure .bnd { stroke: var(--annex-muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.annex-figure .bl { font: 400 10.5px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .nt { font: italic 400 10.5px var(--annex-sans); fill: var(--annex-muted); }
+.annex-figure .grp { fill: none; stroke: var(--annex-muted); stroke-width: 1.2; stroke-dasharray: 6 4; }
+.annex-figure .or { font: italic 600 11px var(--annex-sans); fill: var(--annex-muted); }
+.annex-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  font-size: 0.85rem;
+  margin: 0 0 var(--ifm-spacing-vertical);
+}
+.annex-legend__item::before {
+  content: '';
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 2px solid;
+}
+.annex-legend__item--pub::before { border-color: var(--annex-soft); border-top-width: 1.5px; }
+.annex-legend__item--sec::before { border-color: var(--annex-secret); border-top-width: 3px; }
+.annex-legend__item--out::before { border-color: var(--annex-out); }
+/* "Leaves / Stays" summary line under each figure's tables. */
+.annex-leaves {
+  font-weight: 600;
 }
 
 /* ---------------------------------------------------------------- footer */

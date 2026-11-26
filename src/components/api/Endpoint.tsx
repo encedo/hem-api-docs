@@ -5,7 +5,7 @@ export type EndpointProps = {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /** Path as in the OpenAPI file, e.g. `/api/keymgmt/get/{kid}`. */
   path: string;
-  /** operationId from api/hem-api-<version>.yaml; used as the anchor and by scripts/check-api-docs.mjs. */
+  /** operationId from api/openapi_<version>.yaml; used as the anchor and by scripts/check-api-docs.mjs. */
   operationId?: string;
   /** Host shown in front of the path. */
   host?: string;

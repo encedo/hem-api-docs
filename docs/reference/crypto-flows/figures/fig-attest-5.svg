@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1360 662" role="img" aria-label="ATT-5. PoP signature, EdDSA: the PoP over the prefix, aud, the public key and the nonce is added to the JWT body as pop, then the body is signed by slot 0."><defs><marker id="att5-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att5-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="att5-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="662" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<rect class="lane" x="250" y="0" width="880" height="662" rx="6"></rect>
+<text class="lh" x="690" y="19" text-anchor="middle">HEM</text><text class="ls" x="690" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="1150" y="0" width="210" height="662" rx="6"></rect>
+<text class="lh" x="1255" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1255" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="658"></line>
+<line class="bnd" x1="1140" y1="4" x2="1140" y2="658"></line>
+<text class="bl" x="240" y="654" text-anchor="middle" transform="rotate(-90 240 654)" dy="-4">TLS</text>
+<rect class="box chip " x="12" y="50" width="206" height="48" rx="4"></rect>
+<text class="bt" x="115" y="63.5" text-anchor="middle">nonce</text>
+<text class="bs" x="115" y="78.5" text-anchor="middle">base64, 32..64 B decoded</text>
+<text class="bs" x="115" y="93.5" text-anchor="middle">copied unchanged</text>
+<polyline class="ln pub" points="218,74 740,74" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="700" y="68" text-anchor="end">nonce</text>
+<rect class="box chip " x="12" y="113" width="206" height="48" rx="4"></rect>
+<text class="bt" x="115" y="126.5" text-anchor="middle">aud</text>
+<text class="bs" x="115" y="141.5" text-anchor="middle">verifier ID</text>
+<text class="bs" x="115" y="156.5" text-anchor="middle">1..64 printable ASCII</text>
+<polyline class="ln pub" points="218,137 740,137" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="700" y="131" text-anchor="end">aud</text>
+<rect class="box " x="470" y="168" width="250" height="56" rx="4"></rect>
+<text class="bt" x="595" y="185.5" text-anchor="middle">device info</text>
+<text class="bs" x="595" y="200.5" text-anchor="middle">hwv, fwv, blv, assurance,</text>
+<text class="bs" x="595" y="215.5" text-anchor="middle">cc_mode, policy, fw_cid, bl_cid</text>
+<polyline class="ln pub" points="720,196 740,196" marker-end="url(#att5-pub)"></polyline>
+<rect class="box " x="470" y="240" width="250" height="52" rx="4"></rect>
+<text class="bt" x="595" y="263" text-anchor="middle">RTC, Hash_DRBG</text>
+<text class="bs" x="595" y="278" text-anchor="middle">iat = now; jti = UUID v4</text>
+<polyline class="ln pub" points="720,266 740,266" marker-end="url(#att5-pub)"></polyline>
+<rect class="box chip " x="12" y="310" width="206" height="48" rx="4"></rect>
+<text class="bt" x="115" y="323.5" text-anchor="middle">kid</text>
+<text class="bs" x="115" y="338.5" text-anchor="middle">32 hex, keymgmt:use:&lt;kid&gt;</text>
+<text class="bs" x="115" y="353.5" text-anchor="middle">sub not M, TLS (418)</text>
+<polyline class="ln pub" points="218,334 265,334" marker-end="url(#att5-pub)"></polyline>
+<rect class="box key" x="265" y="310" width="170" height="64" rx="4"></rect>
+<text class="bt" x="350" y="331.5" text-anchor="middle">stored key kid</text>
+<text class="bs" x="350" y="346.5" text-anchor="middle">sk, Q<tspan class="ss" dy="3.5">A</tspan><tspan dy="-3.5">​</tspan>: ED25519</text>
+<text class="bs" x="350" y="361.5" text-anchor="middle">or ED448</text>
+<rect class="box " x="470" y="310" width="250" height="86" rx="4"></rect>
+<text class="bt" x="595" y="327.5" text-anchor="middle">key claim</text>
+<text class="bs" x="595" y="342.5" text-anchor="middle">kid, type, modes, created, updated</text>
+<text class="bs" x="595" y="357.5" text-anchor="middle">pubkey.primary (+ .derived)</text>
+<text class="bs" x="595" y="372.5" text-anchor="middle">properties.privatekey, .derived</text>
+<text class="bs" x="595" y="387.5" text-anchor="middle">+ label, descr (include_metadata)</text>
+<polyline class="ln pub" points="435,334 470,334" marker-end="url(#att5-pub)"></polyline>
+<polyline class="ln pub" points="720,353 740,353" marker-end="url(#att5-pub)"></polyline>
+<rect class="box chip " x="12" y="410" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="427" text-anchor="middle">include_metadata</text>
+<text class="bs" x="115" y="442" text-anchor="middle">bool, optional, default false</text>
+<polyline class="ln pub" points="218,430 600,430 600,396" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="594" y="424" text-anchor="end">+ label, descr</text>
+<rect class="box chip " x="12" y="476" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="493" text-anchor="middle">pop_args</text>
+<text class="bs" x="115" y="508" text-anchor="middle">{} (empty object)</text>
+<rect class="box " x="470" y="470" width="250" height="100" rx="4"></rect>
+<text class="bt" x="595" y="494.5" text-anchor="middle">PoP signature, EdDSA</text>
+<text class="bs" x="595" y="509.5" text-anchor="middle">m = P ‖ aud ‖ Q<tspan class="ss" dy="3.5">A</tspan><tspan dy="-3.5">​</tspan> ‖ nonce</text>
+<text class="bs" x="595" y="524.5" text-anchor="middle">σ = Ed25519 / Ed448(sk, m)</text>
+<text class="bs" x="595" y="539.5" text-anchor="middle">pure, empty context</text>
+<text class="bs" x="595" y="554.5" text-anchor="middle">64 / 114 B</text>
+<polyline class="ln pub" points="218,496 470,496" marker-end="url(#att5-pub)"></polyline>
+<polyline class="ln sec" points="350,374 350,536 470,536" marker-end="url(#att5-sec)"></polyline>
+<text class="al sec" x="356" y="530" text-anchor="start">sk</text>
+<circle class="mk pub" cx="445" cy="74" r="3"></circle>
+<circle class="mk pub" cx="457" cy="137" r="3"></circle>
+<polyline class="ln pub" points="445,74 445,548 470,548" marker-end="url(#att5-pub)"></polyline>
+<polyline class="ln pub" points="457,137 457,558 470,558" marker-end="url(#att5-pub)"></polyline>
+<text class="nt" x="462" y="584" text-anchor="start">nonce, aud from the request</text>
+<polyline class="ln pub" points="720,520 740,520" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="730" y="514" text-anchor="middle">pop</text>
+<rect class="box const" x="470" y="596" width="250" height="52" rx="4"></rect>
+<text class="bc" x="595" y="611.5" text-anchor="middle">fixed (firmware)</text>
+<text class="bs" x="595" y="626.5" text-anchor="middle">P = "encedo-attest-pop:v1:sig"</text>
+<text class="bs" x="595" y="641.5" text-anchor="middle">field = [len]<tspan class="ss" dy="3.5">16</tspan><tspan dy="-3.5">​</tspan> ‖ bytes</text>
+<polyline class="ln pub" points="595,596 595,570" marker-end="url(#att5-pub)"></polyline>
+<rect class="box " x="740" y="44" width="190" height="604" rx="4"></rect>
+<text class="bt" x="835" y="305.5" text-anchor="middle">JWT body (claims)</text>
+<text class="bs" x="835" y="320.5" text-anchor="middle">iss, aud, iat, exp,</text>
+<text class="bs" x="835" y="335.5" text-anchor="middle">nonce, jti,</text>
+<text class="bs" x="835" y="350.5" text-anchor="middle">device {…},</text>
+<text class="bs" x="835" y="365.5" text-anchor="middle">auth {…} (with a token)</text>
+<text class="bs" x="835" y="380.5" text-anchor="middle">key {…}</text>
+<text class="bs" x="835" y="395.5" text-anchor="middle">pop {…}</text>
+<rect class="box key" x="950" y="44" width="170" height="120" rx="4"></rect>
+<text class="bt" x="1035" y="78.5" text-anchor="middle">SE slot 0, ES256</text>
+<text class="bs" x="1035" y="93.5" text-anchor="middle">key d<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan> (P-256)</text>
+<text class="bs" x="1035" y="108.5" text-anchor="middle">σ = ECDSA(SHA-256(</text>
+<text class="bs" x="1035" y="123.5" text-anchor="middle"> b64u(hdr).b64u(body)))</text>
+<text class="bs" x="1035" y="138.5" text-anchor="middle">raw r ‖ s, 64 B</text>
+<polyline class="ln pub" points="930,104 950,104" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="940" y="98" text-anchor="middle">body</text>
+<rect class="box const" x="950" y="190" width="170" height="96" rx="4"></rect>
+<text class="bc" x="1035" y="212.5" text-anchor="middle">fixed (firmware)</text>
+<text class="bs" x="1035" y="227.5" text-anchor="middle">hdr: alg "ES256",</text>
+<text class="bs" x="1035" y="242.5" text-anchor="middle">typ "encedo-attest+jwt"</text>
+<text class="bs" x="1035" y="257.5" text-anchor="middle">kid = hex SHA-1(04‖X‖Y)</text>
+<text class="bs" x="1035" y="272.5" text-anchor="middle">jwk = Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan> (P-256)</text>
+<polyline class="ln pub" points="1035,190 1035,164" marker-end="url(#att5-pub)"></polyline>
+<text class="al pub" x="1041" y="180" text-anchor="start">hdr</text>
+<rect class="box const" x="950" y="306" width="170" height="66" rx="4"></rect>
+<text class="bc" x="1035" y="321" text-anchor="middle">fixed (firmware)</text>
+<text class="bs" x="1035" y="336" text-anchor="middle">iss = "https://</text>
+<text class="bs" x="1035" y="351" text-anchor="middle">attest.encedo.com"</text>
+<text class="bs" x="1035" y="366" text-anchor="middle">exp = iat + 300 s</text>
+<polyline class="ln pub" points="950,339 930,339" marker-end="url(#att5-pub)"></polyline>
+<polyline class="ln out" points="1120,104 1160,104" marker-end="url(#att5-out)"></polyline>
+<rect class="box chip out " x="1160" y="70" width="188" height="68" rx="4"></rect>
+<text class="bt" x="1254" y="93.5" text-anchor="middle">attestation</text>
+<text class="bs" x="1254" y="108.5" text-anchor="middle">JWT compact, base64url:</text>
+<text class="bs" x="1254" y="123.5" text-anchor="middle">hdr.body.σ</text>
+</svg>

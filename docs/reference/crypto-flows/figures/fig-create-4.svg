@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 402" role="img" aria-label="CREATE-4. Symmetric key: random material from the Hash_DRBG, key generation and storage; KID and metadata are returned."><defs><marker id="cr4-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="cr4-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="cr4-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="402" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<rect class="lane" x="250" y="0" width="640" height="402" rx="6"></rect>
+<text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="910" y="0" width="210" height="402" rx="6"></rect>
+<text class="lh" x="1015" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1015" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="398"></line>
+<line class="bnd" x1="900" y1="4" x2="900" y2="398"></line>
+<text class="bl" x="240" y="394" text-anchor="middle" transform="rotate(-90 240 394)" dy="-4">TLS</text>
+<rect class="box chip " x="12" y="50" width="206" height="48" rx="4"></rect>
+<text class="bt" x="115" y="63.5" text-anchor="middle">type</text>
+<text class="bs" x="115" y="78.5" text-anchor="middle">SHA2-*, SHA3-*, SHA1</text>
+<text class="bs" x="115" y="93.5" text-anchor="middle">AES128 / AES192 / AES256</text>
+<polyline class="ln pub" points="218,70 265,70" marker-end="url(#cr4-pub)"></polyline>
+<rect class="box " x="265" y="44" width="160" height="60" rx="4"></rect>
+<text class="bt" x="345" y="63.5" text-anchor="middle">Hash_DRBG</text>
+<text class="bs" x="345" y="78.5" text-anchor="middle">K, L bytes</text>
+<text class="bs" x="345" y="93.5" text-anchor="middle">L per type</text>
+<polyline class="ln sec" points="425,74 470,74" marker-end="url(#cr4-sec)"></polyline>
+<text class="al sec" x="447" y="68" text-anchor="middle">K</text>
+<rect class="box key" x="470" y="44" width="400" height="100" rx="4"></rect>
+<text class="bt" x="670" y="68.5" text-anchor="middle">generate + store</text>
+<text class="bs" x="670" y="83.5" text-anchor="middle">stored: K, label, descr</text>
+<text class="bs" x="670" y="98.5" text-anchor="middle">flags ATT</text>
+<text class="bs" x="670" y="113.5" text-anchor="middle">KID = SHA-1(K)[0..15]</text>
+<text class="bs" x="670" y="128.5" text-anchor="middle">same KID → 406</text>
+<rect class="box chip " x="12" y="170" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="187" text-anchor="middle">label</text>
+<text class="bs" x="115" y="202" text-anchor="middle">1..64 printable ASCII</text>
+<polyline class="ln pub" points="218,190 500,190 500,144" marker-end="url(#cr4-pub)"></polyline>
+<text class="al pub" x="494" y="184" text-anchor="end">label</text>
+<rect class="box chip dash" x="12" y="225" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="242" text-anchor="middle">mode</text>
+<text class="bs" x="115" y="257" text-anchor="middle">ignored</text>
+<rect class="box chip " x="12" y="280" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="297" text-anchor="middle">descr</text>
+<text class="bs" x="115" y="312" text-anchor="middle">base64, 1..128 B, optional</text>
+<polyline class="ln pub" points="218,300 840,300 840,144" marker-end="url(#cr4-pub)"></polyline>
+<text class="al pub" x="834" y="294" text-anchor="end">descr</text>
+<rect class="box chip dash" x="12" y="335" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="352" text-anchor="middle">return_pubkey</text>
+<text class="bs" x="115" y="367" text-anchor="middle">ignored</text>
+<polyline class="ln out" points="870,72 920,72" marker-end="url(#cr4-out)"></polyline>
+<rect class="box chip out " x="920" y="50" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="69" text-anchor="middle">kid</text>
+<text class="bs" x="1014" y="84" text-anchor="middle">32 hex</text>
+<polyline class="ln out" points="870,128 920,128" marker-end="url(#cr4-out)"></polyline>
+<rect class="box chip out " x="920" y="106" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="125" text-anchor="middle">created, type, label,</text>
+<text class="bs" x="1014" y="140" text-anchor="middle">descr, updated</text>
+</svg>

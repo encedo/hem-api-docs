@@ -1,0 +1,30 @@
+---
+title: "Random"
+description: "Crypto flows of Random: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigRandom1 from './figures/fig-random-1.svg';
+
+<AnnexLegend />
+
+## Random {/* #annex-random */}
+
+Random bytes from the device DRBG. Access: TLS; any valid token on an initialised device, no token before initialisation.
+
+Endpoint: [`GET /api/crypto/random/{n}`](../api-reference/cryptography-operations/random.mdx#getCryptoRandomN)
+
+### RANDOM-1. Random bytes {/* #fig-random-1 */}
+
+Every IV, nonce, seed and random key in this annex comes from a Hash_DRBG seeded the same way; the TRNG output is never used directly.
+
+<AnnexFigure svg={FigRandom1} caption={"Random: n bytes from the Hash_DRBG seeded from the TRNG."} />
+
+| Request field | Becomes |
+|---|---|
+| `n` | path suffix, 1..8192, default 32 |
+
+| Response field | Value |
+|---|---|
+| `rnd` | n random bytes |
+
+**Leaves: n bytes.**

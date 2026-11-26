@@ -1,0 +1,119 @@
+---
+title: "ECDH"
+description: "Crypto flows of ECDH: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigEcdh1 from './figures/fig-ecdh-1.svg';
+import FigEcdh2 from './figures/fig-ecdh-2.svg';
+import FigEcdh3 from './figures/fig-ecdh-3.svg';
+import FigEcdh4 from './figures/fig-ecdh-4.svg';
+import FigEcdh5 from './figures/fig-ecdh-5.svg';
+
+<AnnexLegend />
+
+## ECDH {/* #annex-ecdh */}
+
+Key agreement between a stored private key and a peer public key. One ECDH, then the shared secret Z is returned raw, hashed, or expanded with HKDF into one or more outputs.
+
+Endpoint: [`POST /api/crypto/ecdh`](../api-reference/cryptography-operations/ecdh.mdx#postCryptoEcdh)
+
+### ECDH-1. Raw shared secret {/* #fig-ecdh-1 */}
+
+With no `alg` the HEM returns Z itself, so the caller runs its own KDF. Allowed only on a device personalised with the `raw_ecdh_enabled` policy.
+
+<AnnexFigure svg={FigEcdh1} caption={"ECDH, alg absent: the shared secret Z itself is returned in ecdh, only with the raw_ecdh_enabled policy."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: the stored private key, curve C; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of: `pubkey` a compressed point on C (P-256 / secp256k1 33 B, P-384 49 B, P-521 67 B, X25519 32 B, X448 56 B), or `ext_kid` 32 hex of a stored key on C |
+| `alg` | absent |
+
+| Response field | Value |
+|---|---|
+| `ecdh` | Z: P-256, secp256k1 and X25519 32 B; P-384 48 B; P-521 66 B; X448 56 B |
+
+**Leaves: Z. Stays: d<sub>A</sub>.**
+
+Z per curve: P-256, P-384, P-521 and secp256k1 use the x-coordinate of d<sub>A</sub>·Q<sub>B</sub>, big-endian (SEC 1 §3.3.1); all have cofactor 1, so this is also cofactor ECDH. X25519 and X448 use RFC 7748, little-endian.
+
+### ECDH-2. Digest of the shared secret {/* #fig-ecdh-2 */}
+
+One hash over Z, no salt or context. For a bound session key, use [ECDH-3](#fig-ecdh-3).
+
+<AnnexFigure svg={FigEcdh2} caption={"ECDH, alg SHA2 or SHA3: the digest H(Z) is returned in ecdh; Z stays in the device."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of: `pubkey` a compressed point on C (P-256 / secp256k1 33 B, P-384 49 B, P-521 67 B, X25519 32 B, X448 56 B), or `ext_kid` 32 hex of a stored key on C |
+| `alg` | H ∈ \{SHA2-256, SHA2-384, SHA2-512, SHA3-256, SHA3-384, SHA3-512\} |
+
+| Response field | Value |
+|---|---|
+| `ecdh` | H(Z), 32 / 48 / 64 B |
+
+**Leaves: H(Z). Stays: d<sub>A</sub>, Z.**
+
+### ECDH-3. HKDF over the shared secret {/* #fig-ecdh-3 */}
+
+HKDF (RFC 5869) with Z as the IKM: Extract and Expand with hash H. There is no Expand-only mode.
+
+<AnnexFigure svg={FigEcdh3} caption={"ECDH with HKDF: Z is the IKM, hkdf_salt the salt, hkdf_ctx the info and hkdf_len the length L; the OKM is returned in ecdh."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of: `pubkey` a compressed point on C (P-256 / secp256k1 33 B, P-384 49 B, P-521 67 B, X25519 32 B, X448 56 B), or `ext_kid` 32 hex of a stored key on C |
+| `alg` | H: `HKDF-SHA2-256` / `-384` / `-512` |
+| `hkdf_salt` | salt, 1..128 B, empty string → 400; absent = HashLen zero bytes (RFC 5869 default) |
+| `hkdf_ctx` | info, 1..128 B, empty string → 400; absent = empty; `encedo-…` is reserved → 400 |
+| `hkdf_len` | L, 16..128 B; absent = HashLen (32 / 48 / 64) |
+
+| Response field | Value |
+|---|---|
+| `ecdh` | OKM, L bytes |
+
+**Leaves: OKM. Stays: d<sub>A</sub>, Z.**
+
+### ECDH-4. Several HKDF outputs from one ECDH {/* #fig-ecdh-4 */}
+
+Every key of a handshake from one call, for example k<sub>c→s</sub>, k<sub>s→c</sub> and k<sub>mac</sub>, each with the transcript hash in its info. The reply carries `hkdf` instead of `ecdh`.
+
+<AnnexFigure svg={FigEcdh4} caption={"ECDH with hkdf_args: one Z, N HKDF runs with their own salt, info and L; the N outputs are returned in hkdf in the same order, Z never."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>; 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of: `pubkey` a compressed point on C (P-256 / secp256k1 33 B, P-384 49 B, P-521 67 B, X25519 32 B, X448 56 B), or `ext_kid` 32 hex of a stored key on C |
+| `alg` | H: `HKDF-SHA2-256` / `-384` / `-512`, the same for every item |
+| `hkdf_args` | array of N = 1..8 objects, i = 0..N−1 |
+| `hkdf_args[i].hkdf_salt` | salt<sub>i</sub>, 1..128 B, optional |
+| `hkdf_args[i].hkdf_ctx` | info<sub>i</sub>, 1..128 B, optional, not `encedo-…` |
+| `hkdf_args[i].hkdf_len` | L<sub>i</sub>, 16..128 B, optional (absent: HashLen) |
+
+| Response field | Value |
+|---|---|
+| `hkdf[i]` | OKM<sub>i</sub>, L<sub>i</sub> bytes, i = 0..N−1 |
+| `ecdh` | not present |
+
+**Leaves: OKM<sub>0</sub> … OKM<sub>N−1</sub>. Stays: d<sub>A</sub>, Z.**
+
+### ECDH-5. Ed25519 key used for ECDH {/* #fig-ecdh-5 */}
+
+An Ed25519 key with mode `ECDH` does X25519 with the birational map of RFC 7748 §4.1, the same as libsodium `crypto_sign_ed25519_*_to_curve25519`. An X25519 `kid` accepts an Ed25519 `ext_kid` the same way.
+
+<AnnexFigure svg={FigEcdh5} caption={"ECDH with an Ed25519 key: the seed becomes an X25519 scalar, an Ed25519 peer key becomes a Montgomery u, then X25519 gives Z, which is post-processed as in ECDH-1 to ECDH-4."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: Ed25519 seed (RFC 8032); a = clamp(SHA-512(s)[0..31]) |
+| `pubkey` | u<sub>B</sub>: 32 B X25519 public key, little-endian |
+| `ext_kid` | Ed25519: u<sub>B</sub> = (1+y)/(1−y) mod 2<sup>255</sup>−19; X25519: u<sub>B</sub> |
+| `alg`, `hkdf_*` | as in [ECDH-1](#fig-ecdh-1) … [ECDH-4](#fig-ecdh-4) |
+
+| Response field | Value |
+|---|---|
+| `ecdh` \| `hkdf[i]` | as in [ECDH-1](#fig-ecdh-1) … [ECDH-4](#fig-ecdh-4) |
+
+**Leaves: as in ECDH-1 … ECDH-4. Stays: s, a, Z.**

@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 330" role="img" aria-label="Chip not provisioned: a CSR for the slot 0 device key, signed by slot 0, with the SHA-1 of the slot 1 attestation key in the SAN; the slot 1 public key; the genuine token as in GEN-1 or GEN-2."><defs><marker id="gen3-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen3-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen3-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="330" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<rect class="lane" x="250" y="0" width="640" height="330" rx="6"></rect>
+<text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="910" y="0" width="210" height="330" rx="6"></rect>
+<text class="lh" x="1015" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1015" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="326"></line>
+<line class="bnd" x1="900" y1="4" x2="900" y2="326"></line>
+<text class="bl" x="240" y="322" text-anchor="middle" transform="rotate(-90 240 322)" dy="-4">TLS</text>
+<rect class="box key" x="265" y="44" width="170" height="56" rx="4"></rect>
+<text class="bt" x="350" y="69" text-anchor="middle">SE slot 0</text>
+<text class="bs" x="350" y="84" text-anchor="middle">device key d<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan>, Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan></text>
+<rect class="box " x="265" y="170" width="170" height="56" rx="4"></rect>
+<text class="bt" x="350" y="195" text-anchor="middle">SE slot 1</text>
+<text class="bs" x="350" y="210" text-anchor="middle">attestation key Q<tspan class="ss" dy="3.5">att</tspan><tspan dy="-3.5">​</tspan></text>
+<rect class="box " x="470" y="44" width="300" height="138" rx="4"></rect>
+<text class="bt" x="620" y="72.5" text-anchor="middle">CSR, PKCS#10 v1 (version 0)</text>
+<text class="bs" x="620" y="87.5" text-anchor="middle">key Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan>; subject C=UK, O=Encedo Ltd,</text>
+<text class="bs" x="620" y="102.5" text-anchor="middle">CN=#&lt;SE serial hex&gt;</text>
+<text class="bs" x="620" y="117.5" text-anchor="middle">SAN otherName 1.3.6.1.4.1.56231.1</text>
+<text class="bs" x="620" y="132.5" text-anchor="middle"> = SHA-1(04 ‖ X ‖ Y of Q<tspan class="ss" dy="3.5">att</tspan><tspan dy="-3.5">​</tspan>)</text>
+<text class="bs" x="620" y="147.5" text-anchor="middle">subjectKeyIdentifier</text>
+<text class="bs" x="620" y="162.5" text-anchor="middle">SHA256withECDSA by d<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan></text>
+<polyline class="ln sec" points="435,72 470,72" marker-end="url(#gen3-sec)"></polyline>
+<polyline class="ln pub" points="435,190 450,190 450,150 470,150" marker-end="url(#gen3-pub)"></polyline>
+<polyline class="ln out" points="435,212 920,212" marker-end="url(#gen3-out)"></polyline>
+<text class="al out" x="600" y="206" text-anchor="middle">SPKI DER</text>
+<polyline class="ln out" points="770,100 920,100" marker-end="url(#gen3-out)"></polyline>
+<rect class="box ref" x="470" y="250" width="300" height="52" rx="4"></rect>
+<text class="bt" x="620" y="273" text-anchor="middle">genuine token</text>
+<text class="bs" x="620" y="288" text-anchor="middle">as GEN-1 / GEN-2</text>
+<polyline class="ln out" points="770,276 920,276" marker-end="url(#gen3-out)"></polyline>
+<rect class="box chip " x="12" y="256" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="273" text-anchor="middle">nonce</text>
+<text class="bs" x="115" y="288" text-anchor="middle">optional, as GEN-1 / GEN-2</text>
+<polyline class="ln pub" points="218,276 470,276" marker-end="url(#gen3-pub)"></polyline>
+<rect class="box chip out " x="920" y="78" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="97" text-anchor="middle">csr</text>
+<text class="bs" x="1014" y="112" text-anchor="middle">base64 DER</text>
+<rect class="box chip out " x="920" y="190" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="209" text-anchor="middle">key</text>
+<text class="bs" x="1014" y="224" text-anchor="middle">base64 SPKI, slot 1</text>
+<rect class="box chip out " x="920" y="254" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="273" text-anchor="middle">genuine</text>
+<text class="bs" x="1014" y="288" text-anchor="middle">as GEN-1 / GEN-2</text>
+</svg>

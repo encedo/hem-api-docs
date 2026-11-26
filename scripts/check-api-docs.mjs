@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Compares the hand-written API reference pages (docs/reference/api-reference/**\/*.mdx) with the
- * OpenAPI file (api/hem-api-<version>.yaml), the single source of truth for API facts.
+ * OpenAPI file (api/openapi_<version>.yaml), the single source of truth for API facts.
  *
- *   node scripts/check-api-docs.mjs [--spec api/hem-api-1.2.2.yaml] [--docs docs]
+ *   node scripts/check-api-docs.mjs [--spec api/openapi_1.3.1.yaml] [--docs docs]
  *                                   [--only <operationId>] [--json] [--markdown] [--strict]
  *
  * Exit code is 0 unless --strict is given and errors remain. CI runs it as an informational step.
@@ -27,9 +27,9 @@ const SPEC_PATH = resolve(ROOT, opt('--spec', latestSpec()));
 const ONLY = opt('--only', null);
 
 function latestSpec() {
-  const files = readdirSync(join(ROOT, 'api')).filter((f) => /^hem-api-.*\.ya?ml$/.test(f));
+  const files = readdirSync(join(ROOT, 'api')).filter((f) => /^openapi_.*\.ya?ml$/.test(f));
   files.sort((a, b) => a.localeCompare(b, undefined, {numeric: true}));
-  if (!files.length) throw new Error('no api/hem-api-*.yaml found');
+  if (!files.length) throw new Error('no api/openapi_*.yaml found');
   return join('api', files[files.length - 1]);
 }
 

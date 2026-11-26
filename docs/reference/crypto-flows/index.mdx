@@ -1,0 +1,17 @@
+---
+title: "Annex: crypto flows"
+description: "What each cryptographic and key-management operation does inside the HEM: one figure per variant, with the request fields, the processing inside the device and the response fields."
+---
+
+These figures show, for every variant of an operation, which request field becomes which input of
+the cryptographic primitive, which values stay inside the HEM and what is returned. They complement
+the [API reference](../api-reference/index.mdx), which remains the place for the exact field rules,
+status codes and access scopes.
+
+One figure per variant. Request fields on the left, the crypto blocks inside the HEM in the middle, response fields on the right; the dashed lines are the TLS boundary of the device. Orange box: stored key. Grey box with an orange title: a constant fixed in the firmware (label, length). Dashed box: a step shown in another figure. Dashed frame: exactly one of the fields inside.
+
+Notation: d<sub>A</sub>, Q<sub>A</sub> key pair of `kid`; Q<sub>B</sub> peer public key; Z shared secret; K stored symmetric or HMAC key; H hash; L output length; ‖ concatenation; [x]<sub>32</sub> 32-bit big-endian; X the X25519 / X448 function of RFC 7748; ⟨…⟩ ASCII string without NUL.
+
+<AnnexLegend />
+
+<DocCardList />

@@ -1,0 +1,55 @@
+---
+title: "KDF"
+description: "Crypto flows of KDF: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigKdf1 from './figures/fig-kdf-1.svg';
+import FigKdf2 from './figures/fig-kdf-2.svg';
+
+<AnnexLegend />
+
+## KDF {/* #annex-kdf */}
+
+`len` bytes of key material from a stored HMAC SHA2 key, returned to the caller: HKDF (KDF-1) or the SP 800-108 counter KDF (KDF-2). The hash H is the hash of the key type; there are no firmware labels in this operation, the caller owns the info.
+
+Endpoint: [`POST /api/crypto/kdf`](../api-reference/cryptography-operations/kdf.mdx#postCryptoKdf)
+
+### KDF-1. HKDF on a stored HMAC key {/* #fig-kdf-1 */}
+
+Key material from one stored secret, returned to the caller: per tenant, per device or per period keys, or an HKDF a protocol prescribes. To keep the result inside the HEM, use [DERIVE-4](./derive.mdx#fig-derive-4).
+
+<AnnexFigure svg={FigKdf1} caption={"KDF with HKDF: the stored HMAC key K is the IKM, salt and info come from the request, len is L; the OKM is returned in okm."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3 and `SHA1` keys → 400); 32 hex |
+| `alg` | `HKDF` |
+| `salt` | salt, 1..128 B, empty string → 400; absent = HashLen zero bytes |
+| `info` | info, 1..128 B, empty string → 400; absent = empty; `encedo-…` reserved → 400 |
+| `len` | L, 16..128 B |
+
+| Response field | Value |
+|---|---|
+| `okm` | OKM, `len` bytes |
+
+**Leaves: OKM. Stays: K.**
+
+### KDF-2. SP 800-108 counter KDF on a stored HMAC key {/* #fig-kdf-2 */}
+
+The NIST SP 800-108r1 KDF in counter mode with an HMAC PRF: a 32-bit counter before the fixed data and the 32-bit output length in bits after it. The caller builds the fixed data, normally Label ‖ 0x00 ‖ Context. The layout matches PKCS#11 `CKM_SP800_108_COUNTER_KDF` with a 32-bit counter and a 32-bit DKM length.
+
+<AnnexFigure svg={FigKdf2} caption={"KDF with SP 800-108 in counter mode: K(i) = HMAC-H(K, [i]32 || info || [L]32), the first len bytes are returned in okm; salt is not allowed."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key; H is the hash of its type (SHA3 and `SHA1` keys → 400); 32 hex |
+| `alg` | `SP800-108` |
+| `salt` | not allowed → 400 |
+| `info` | fixed input data, 1..128 B, empty string → 400; absent = empty; `encedo-…` reserved → 400 |
+| `len` | output length in bytes, 16..128; L = 8·len bits |
+
+| Response field | Value |
+|---|---|
+| `okm` | OKM, `len` bytes |
+
+**Leaves: OKM. Stays: K.**

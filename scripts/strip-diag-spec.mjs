@@ -2,7 +2,7 @@
 /**
  * Removes DIAG-build-only operations from an OpenAPI file, in place.
  *
- *   node scripts/strip-diag-spec.mjs api/hem-api-<version>.yaml
+ *   node scripts/strip-diag-spec.mjs api/openapi_<version>.yaml
  *
  * The firmware's OpenAPI description documents endpoints that exist only in diagnostic firmware
  * builds (tag `diag`, incl. the bootloader upgrade endpoints). They are not part of the published

@@ -11,14 +11,16 @@ import type * as Preset from '@docusaurus/preset-classic';
 const url = 'https://encedo.github.io';
 const baseUrl = '/hem-api-docs/';
 
-// Current API version. api/hem-api-<version>.yaml is the single source of truth for the API
+// Current API version. api/openapi_<version>.yaml is the single source of truth for the API
 // reference (hand-written pages are kept in sync with it, see AGENTS.md) and feeds the
-// interactive API tester.
-const apiVersion = '1.2.2';
-const specFile = `hem-api-${apiVersion}.yaml`;
+// interactive API tester. Older versions are frozen snapshots in versioned_docs/ (see
+// versions.json), served under /<version>/; their specs stay downloadable from the site root.
+const apiVersion = '1.3.1';
+const specFile = `openapi_${apiVersion}.yaml`;
 
-// "Edit this page" links point at the docs/ folder on the main branch.
-const editUrl = ({docPath}: {docPath: string}) => `https://github.com/encedo/hem-api-docs/edit/main/docs/${docPath}`;
+// "Edit this page" links point at the docs/ folder (or the versioned_docs/ snapshot) on the main branch.
+const editUrl = ({versionDocsDirPath, docPath}: {versionDocsDirPath: string; docPath: string}) =>
+  `https://github.com/encedo/hem-api-docs/edit/main/${versionDocsDirPath}/${docPath}`;
 
 const config: Config = {
   title: 'Encedo HEM API Developer Manual',
@@ -68,7 +70,17 @@ const config: Config = {
           routeBasePath: '/',
           sidebarPath: './sidebars.ts',
           editUrl,
+          // The current docs describe apiVersion; each older firmware version is a snapshot
+          // (`npm run docusaurus -- docs:version <version>`, AGENTS.md Procedure B).
+          lastVersion: 'current',
+          versions: {
+            current: {label: apiVersion, path: ''},
+            '1.2.2': {label: '1.2.2', path: '1.2.2'},
+          },
         },
+        // The crypto-flow figures (docs/reference/crypto-flows/figures/*.svg) are inlined as React
+        // components; SVGO is off so their class names, marker ids and text stay exactly as drawn.
+        svgr: {svgrConfig: {svgo: false}},
         blog: false,
         pages: false,
         theme: {
@@ -89,8 +101,9 @@ const config: Config = {
           if (existingPath === '/') {
             return ['/hem-api'];
           }
-          // Not for the tester, the search page or the 404 page.
-          if (/^\/(api-tester|search|404\.html)(\/|$)/.test(existingPath) || existingPath.startsWith('/hem-api')) {
+          // Not for the tester, the search page, the 404 page or older versions (the GitBook site
+          // had a single version; its links map to the current one).
+          if (/^\/(api-tester|search|404\.html|\d+\.\d+\.\d+)(\/|$)/.test(existingPath) || existingPath.startsWith('/hem-api')) {
             return undefined;
           }
           return [`/hem-api${existingPath}`];
@@ -151,12 +164,9 @@ const config: Config = {
       },
       items: [
         {
-          // API version switch. One entry today; AGENTS.md "Procedure B" adds entries for older
-          // versions when a new firmware version is documented.
-          type: 'dropdown',
-          label: `v${apiVersion}`,
+          // API version switch: the current docs (apiVersion) and the snapshots in versions.json.
+          type: 'docsVersionDropdown',
           position: 'left',
-          items: [{label: apiVersion, to: '/', activeBaseRegex: `^${baseUrl}(?!api-tester(/|$))`}],
         },
         {to: '/api-tester', label: 'API tester', position: 'left'},
         {
