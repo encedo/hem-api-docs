@@ -1,4 +1,4 @@
-# Encedo HEM API Developer Manual
+# Encedo HEM API Developer Manual 
 
 Source of the developer documentation for the Encedo HEM REST API, built with
 [Docusaurus](https://docusaurus.io/) and published with GitHub Pages.
