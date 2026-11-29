@@ -1,0 +1,785 @@
+---
+title: "Audit log"
+description: "Read the device log key, list and download the signed audit log files (PPA), and verify them offline."
+---
+
+<Roles user master ext />
+
+<Scope main="logger:get" />
+
+The token must carry exactly the scope `logger:get` (one value of a scope array is enough). Every role is accepted:
+User, Master and a paired external authenticator. The scope `logger:del` is accepted in a token, but no endpoint uses
+it: audit logs cannot be deleted through the API.
+
+:::info
+Plain HTTP is allowed (TLS is not required). The device must be initialised, and no software install or (PPA) disk
+format may be in progress (409). `GET /api/logger/key` works in both builds; the log files can be listed and
+downloaded on **PPA only** (EPA answers 404: it does not store its log, it publishes every line over MQTT, see below).
+:::
+
+The HEM writes an audit log of the security-relevant events: logins, failed scope checks, key management, every use
+of a stored key, configuration changes, self-tests, failure states, upgrades and the log access itself. Every line is
+signed with Ed25519, so a log file can be checked offline, by anyone, with only the public **device log key** from
+[`GET /api/logger/key`](#getLoggerKey): a modified, inserted or deleted line is detected. The format is described in
+[Log file format](#log-file-format) and the check in [Verifying a log file](#verifying-a-log-file). The event types
+are listed in [Event types](#event-types) and in [Events and logs](../../preliminary/general-information.md#events-and-logs).
+
+**Where the log goes**
+
+- **PPA:** one file per power-up, `/log/<id>.log` on the device, where `id` is the power-up time as 8 hex digits
+  (unix time), so sorting by `id` gives the time order. List them with
+  [`GET /api/logger/list`](#getLoggerList) and download them with [`GET /api/logger/{file}`](#getLoggerFile). The file
+  of the current session is open for writing: it is not listed (its id is returned as `current`) and cannot be
+  downloaded (409) until the next power-up.
+- **EPA:** nothing is stored on the device. Every line (the same format and signatures, without the `#` line and
+  without CRLF) is published as one MQTT message (QoS 2, plain TCP port 1883) to the broker at the device IP address
+  with the last octet + 1, topic `encedo/hem/<key>/log`, where `<key>` is the device log key in base64url. A line
+  the broker does not confirm is sent again unchanged (same `seq`, time and signature) every 30 s until it is
+  confirmed; a consumer drops identical copies. Events that arrive meanwhile are counted as lost (see
+  `LOGGER_EVENTS_LOST` below).
+
+:::warning Set the clock after every power-up (PPA)
+Until the device clock (RTC) is set, the session log is written to `log.tmp`. It is renamed to its time name when the
+clock is first set: by a [check-in](system/checkin.mdx#postSystemCheckin), or, with the device option `trusted_ts`
+off, by a [login](authorization/user-authentication.mdx#postAuthToken) whose `iat` is valid and later than the
+initialisation time. If the device is powered off before that, that session's log stays in `log.tmp`: it is never
+listed or downloadable and is overwritten at the next power-up.
+:::
+
+**Retention (PPA).** At power-up, before the new file is created, the device deletes the oldest files while there
+are 10,000 or more of them or the volume has less than 64 MB free (at most 64 files per attempt). Each removal is
+logged as `LOGGER_DELETE_LOG` with the subject `auto` and the removed id. Download the files you must keep before
+that happens.
+
+**Status.** [`GET /api/system/status`](system/version-and-status.mdx#getSystemStatus) has a `logger` field only
+when the log is not being written normally: `open` (the session file cannot be created, retried every 30 s),
+`write` (write error, reopened after 30 s), `rename` (the session stays in `log.tmp`), `mqtt` (EPA: broker
+unavailable) or `queue` (events were dropped). Lost events are reported later in the log as `LOGGER_EVENTS_LOST`.
+
+## Get the log key
+
+<Endpoint method="GET" path="/api/logger/key" operationId="getLoggerKey" />
+
+Returns the device log key (Ed25519 public key) and a fresh 32-byte nonce chosen by the device, signed with that key.
+The device log key certifies the per-file signing keys in the header lines of every log file, so it is the only key
+you need to verify the logs of this device. Read it once, keep it with the device's records, and verify the log files
+against it.
+
+The device nonce only shows that the key is in use; because the device chooses it, the reply can be replayed. To
+prove that the device holds the private key right now, send your own challenge with
+[`GET /api/logger/key/{nonce}`](#getLoggerKeyNonce).
+
+`nonce_signed` is the Ed25519 signature over the ASCII label `encedo-logger-key:v1:` (21 bytes, no terminator)
+followed by the raw `nonce` bytes:
+
+```js
+import crypto from 'node:crypto';
+
+const r = await (await fetch('https://my.ence.do/api/logger/key', {headers: {Authorization: `Bearer ${token}`}})).json();
+const key = crypto.createPublicKey({
+  key: {kty: 'OKP', crv: 'Ed25519', x: Buffer.from(r.key, 'base64').toString('base64url')},
+  format: 'jwk',
+});
+const msg = Buffer.concat([Buffer.from('encedo-logger-key:v1:'), Buffer.from(r.nonce, 'base64')]);
+console.log(crypto.verify(null, msg, key, Buffer.from(r.nonce_signed, 'base64'))); // true
+```
+
+:::warning The key belongs to one device lifetime
+The device log key is derived from the device's own secret key. A wipe-out draws a new device secret, so after a
+wipe-out the device has a new log key: files written before it verify only against the old key. Record the key
+before a wipe-out or a firmware upgrade.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `logger:get` |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "key": "x91qqQlmLfFx0MnarTDqaxWx7aFXV7SsuODw9PLKAck=",
+  "nonce": "0jZW7xL6nuImD9yRbali83/ht49lCRy2UOHBQFAgE3c=",
+  "nonce_signed": "krrjAC0IkOiEfdwbUoEdkVhQqPLAUs9NjMGmNKHW+W6C3BJEjxWZs+NVurgOfuvksiB5p1WtUrdv+uEIRsjuBQ=="
+}
+```
+
+The [example log file](#example) below verifies against this `key`.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- PPA: a query string or other characters after `key` that do not start with `/` (`/api/logger/key?x=1`,
+  `/api/logger/keyX`). Such a path is not this endpoint: it is taken as a log file id and refused by
+  [`GET /api/logger/{file}`](#getLoggerFile) as not 8 hex digits.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `logger:get` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- EPA: a query string or other characters after `key` that do not start with `/` (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The nonce, its signature or the reply could not be created (out of memory, key export, encoding or signing
+  failure).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope) → 500 / 200. There is no check of
+the failure state (FLS): the key can be read in an FLS state.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `key` | String | Device log key: the Ed25519 public key (32 bytes), standard base64. Certifies the per-file signing keys in the log header lines. Its base64url form is the EPA MQTT topic segment (`encedo/hem/<key>/log`). |
+| `nonce` | String | The 32-byte time-based device nonce, standard base64. |
+| `nonce_signed` | String | Ed25519 signature (64 bytes) of the device log key over `encedo-logger-key:v1:` followed by the raw `nonce` bytes, standard base64. |
+
+:::note Changed in 1.3
+- 1.3.1: `nonce_signed` signs the label `encedo-logger-key:v1:` followed by the nonce (1.3.0 and earlier: the raw
+  nonce alone). The label keeps this proof apart from the header certificate, where the same key signs a raw 32-byte
+  public key.
+- The device log key is derived from its own label since 1.3, so it differs from the key firmware 1.2.x reported.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; subject: the token role, data: `logger:get` |
+
+A successful call is not audit-logged.
+
+## Prove possession of the log key
+
+<Endpoint method="GET" path="/api/logger/key/{nonce}" operationId="getLoggerKeyNonce" />
+
+As [`GET /api/logger/key`](#getLoggerKey), but the device signs **your** challenge instead of its own nonce: a
+challenge-response proof that the device holds the private part of the device log key now. Send 32..64 fresh random
+bytes, base64url without padding, in the path; the reply carries the device log key, your challenge (as standard
+base64) and the signature over `encedo-logger-key:v1:` followed by the challenge bytes. Verify it as shown above
+and compare `nonce` with what you sent. The same convention is used by
+[`GET /api/system/config/attestation/{nonce}`](system/attestation.mdx#getSystemConfigAttestationNonce).
+
+```bash
+nonce=$(openssl rand 32 | basenc --base64url | tr -d '=')
+curl -s -H "Authorization: Bearer $TOKEN" https://my.ence.do/api/logger/key/$nonce
+```
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `logger:get` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `nonce`<Req /> | String | Your challenge: base64url **without padding** (`A-Z a-z 0-9 - _`), decoding to 32..64 bytes (43..86 characters; a length of 1 mod 4 is invalid). `+`, `/` and `=` are refused, and the unused trailing bits must be zero (canonical encoding). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+`GET /api/logger/key/cCa8Zrg9GC7QhLCV7RtZeXw3Kh0rEipXXKpzaQ5SfNU`:
+
+```json
+{
+  "key": "x91qqQlmLfFx0MnarTDqaxWx7aFXV7SsuODw9PLKAck=",
+  "nonce": "cCa8Zrg9GC7QhLCV7RtZeXw3Kh0rEipXXKpzaQ5SfNU=",
+  "nonce_signed": "nJOTHBK7jVeXiIkgYJKHzQrlG4JjuRDTk9C/sblbW5su/hUg94/LAsWn6QFIStdrmIQrvKQC3UGixPctQ+iDCQ=="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The segment after `/api/logger/key/` is empty, contains `+`, `/` or `=`, is not canonical base64url, or does not
+  decode to 32..64 bytes. Checked after the token and the scope.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `logger:get` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The signature or the reply could not be created (out of memory, key export, encoding or signing failure).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope) → 400 (challenge) → 500 / 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `key` | String | Device log key: the Ed25519 public key (32 bytes), standard base64. |
+| `nonce` | String | Your challenge, echoed as **standard** base64 (with padding). |
+| `nonce_signed` | String | Ed25519 signature (64 bytes) of the device log key over `encedo-logger-key:v1:` followed by the raw challenge bytes, standard base64. |
+
+:::note Changed in 1.3
+New in 1.3. 1.3.1: the signature covers the label `encedo-logger-key:v1:` (1.3.0: the raw challenge alone).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; subject: the token role, data: `logger:get` |
+
+A successful call is not audit-logged.
+
+## List the log files
+
+<Endpoint method="GET" path="/api/logger/list" operationId="getLoggerList" />
+<Endpoint method="GET" path="/api/logger/list/{offset}" operationId="getLoggerListOffset" />
+<Endpoint method="GET" path="/api/logger/list/{offset}/{limit}" operationId="getLoggerListOffsetLimit" />
+
+:::info
+PPA only. On EPA these endpoints answer 404: EPA publishes its log over MQTT and stores nothing to list.
+:::
+
+Returns the ids of the downloadable log files, at most 128 per call, with statistics: how many files there are, the
+oldest and the newest, and the id of the file being written in this session. Pass an id to
+[`GET /api/logger/{file}`](#getLoggerFile) to download that file.
+
+Only the files named `<8 hex>.log` count: `log.tmp` (a session whose clock was never set) and the file of the current
+session (open for writing) are not listed. The ids come in directory order, which is normally the time order; sort
+them by id to be sure.
+
+| Path | Page |
+|---|---|
+| `/api/logger/list` | The first 128 ids; the same as `/api/logger/list/0/128`. |
+| `/api/logger/list/{offset}` | Up to 128 ids from position `offset`. |
+| `/api/logger/list/{offset}/{limit}` | Up to `limit` ids (at most 128) from position `offset`. |
+
+To download every file, read the pages from `offset + listed` until `offset + listed >= total`:
+
+```bash
+H="Authorization: Bearer $TOKEN"
+offset=0
+while :; do
+  page=$(curl -s -H "$H" https://my.ence.do/api/logger/list/$offset/128)
+  for id in $(echo "$page" | jq -r '.id[]'); do
+    curl -s -H "$H" -o "$id.log" https://my.ence.do/api/logger/$id
+  done
+  listed=$(echo "$page" | jq .listed); total=$(echo "$page" | jq .total)
+  offset=$((offset + listed))
+  [ "$listed" -eq 0 ] || [ "$offset" -ge "$total" ] && break
+done
+```
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `logger:get` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `offset` | Integer | Position in the listing to start from, decimal digits only, value 0..999999999 (leading zeros are allowed). Default 0 when the segment is absent. An offset past the end gives 200 with an empty `id` array. |
+| `limit` | Integer | Maximum number of ids to return, decimal digits only, value 1..999999999 (leading zeros are allowed); values above 128 are silently capped at 128. `0` is refused (400). Default 128 when the segment is absent. Only after `offset`. |
+
+An empty segment (`/api/logger/list/`, `/list/0/`), a non-digit, a value above 999999999 or a third segment
+(`/list/0/10/x`) give 400.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "offset": 0,
+  "total": 3,
+  "listed": 3,
+  "oldest": "62310b2b",
+  "newest": "62324f10",
+  "current": "6232a1d0",
+  "id": ["62310b2b", "6231a0c4", "62324f10"]
+}
+```
+
+With no downloadable files: `{"offset":0,"total":0,"listed":0,"id":[]}` (plus `current` when this session's file
+already has its time name).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- `offset` or `limit` is empty, contains a non-digit or is above 999999999; `limit` is 0; there is a segment after
+  `limit`. Checked after the token and the scope.
+- A query string or other characters after `list` that do not start with `/` (`/api/logger/list?x=1`,
+  `/api/logger/listX`): taken as a log file id, which is not 8 hex digits.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `logger:get` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- The listing could not be built (out of memory).
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The reply could not be built.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope) → 400 (offset / limit) → 404 / 500 /
+200. There is no check of the failure state (FLS).
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `offset` | Integer | The requested offset (echo). |
+| `total` | Integer | Number of downloadable log files (`<8 hex>.log`, without `log.tmp` and without the current session's file). |
+| `listed` | Integer | Number of entries in `id`, 0..128. The next page starts at `offset + listed`. |
+| `oldest` | String | Id of the oldest downloadable file. Present only when `total` > 0. |
+| `newest` | String | Id of the newest downloadable file, normally the previous session. Present only when `total` > 0. |
+| `current` | String | Id of the file written in this session (not downloadable while it is open). Present once the file has its time name, that is once the clock has been set in this session. |
+| `id` | Array | Up to `limit` file ids (8 hex characters each) from position `offset`, in directory order. May be empty. |
+
+:::note Changed in 1.3
+- New form `/{offset}/{limit}`; new reply fields `offset`, `listed`, `oldest`, `newest` and `current`.
+- `total` counts only the downloadable files (1.2.2: every file in the log directory, which shifted the paging).
+- A malformed offset is answered with 400 (1.2.2: 406).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; subject: the token role, data: `logger:get` |
+| LOG_TYPE_LOGGER_LIST_LOG | LOG_RESULT_OK | 200, and 500 (the listing was read, the reply failed); subject: the token role |
+| LOG_TYPE_LOGGER_LIST_LOG | LOG_RESULT_FAILED | 404 (listing failed); subject: the token role |
+
+A 400 is not audit-logged.
+
+## Download a log file
+
+<Endpoint method="GET" path="/api/logger/{file}" operationId="getLoggerFile" />
+
+:::info
+PPA only. On EPA this endpoint answers 404: the same lines are published over MQTT instead.
+:::
+
+Returns one log file as plain text, exactly as stored. The file starts with a `#` comment line naming the firmware,
+followed by one signed line per event; see [Log file format](#log-file-format) and verify it as described in
+[Verifying a log file](#verifying-a-log-file). Take the id from [`GET /api/logger/list`](#getLoggerList).
+
+The file of the current session is open for writing and answers 409; it becomes downloadable after the next power-up.
+(After a write error, while the device has the file closed, it can be downloaded with the lines written so far.)
+
+The reply is streamed with `Content-Type: text/plain`, `Content-Length` = the file size,
+`Cache-Control: no-store, no-cache` and `X-Content-Type-Options: nosniff`, plus `Access-Control-Allow-Origin` when an
+`Origin` was sent. It advertises `Connection: keep-alive`, but the device always closes the connection after the
+body. An I/O error during the transfer cuts the body short of `Content-Length`: compare the received size with it.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `logger:get` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `file`<Req /> | String | Log file id as returned by the list: exactly 8 hex digits (either case), the power-up time. The file is `/log/<file>.log`. |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="File content retrieved">
+
+```text
+# Encedo nGINE FW v1.3.1
+0|6|0|0|v2|rjA6hscmRFztKb8jaKarAk-eHj-Z-SqfkOFYI7wB1D7EMnx_LRD6mv8Gi21TYj4v3EUAVLsruflzngiEhuxLScNpE5JgvI3RirwbPXFVeyTyKU_CCTRl3XaanQk_IVwN|zm-vLUZRa9Ip9vhCLuDd3wWEG7NdFr25e2znxoAVYycAmMgx4HE1YoomkFWs8VlW5yLTTISsQfUHGZgXz36kDA
+1|6|1|0|||iIWZ1x7CLv01aGGTMLjzuTl1f-cvAVMwUPDEwiC6NWH8NuL2xVk9osQReFSqU3LatqASF4HNR4HM_XPWtSswBg
+2|6|7|0|||e0Tw9n6LVQICx610ZpJX-sK8QXncU912L6Q0ncgcbyp-dex9r45W7hvVnHOH-oO2tCjFqzEMhCL_AoSLLli5Bg
+…
+```
+
+The complete file is shown in the [example](#example) below.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- `file` is not exactly 8 hex digits. This includes paths such as `/api/logger/keyX`, `/api/logger/listX` and
+  `/api/logger/list?x=1`, which are taken as a file id.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `logger:get` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="File not found">
+
+- There is no such file, or it cannot be opened (file-system error).
+- The id is empty (`/api/logger/`).
+- EPA build (no such route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The file is locked: it is the log of the current session, open for writing.
+- The device is not initialised.
+- A software install is in progress or the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the file handle or the transfer buffer.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (not initialised) → 409 (software install / disk format) → 401 → 403 (scope) → 400 (id) → 404 / 409 (file in
+use) / 500 → 200. There is no check of the failure state (FLS).
+
+</details>
+
+:::note Changed in 1.3
+- Log format v2: every line is signed with Ed25519 under a per-file key certified by the device log key (1.2.2,
+  format v1: a 16-byte HMAC tag under a key written in clear into the first line, which proved consistency only).
+- The file of the current session is answered with 409 (1.2.2: 406); an id that is not 8 hex digits with 400
+  (1.2.2: 404).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; subject: the token role, data: `logger:get` |
+| LOG_TYPE_LOGGER_READ_LOG | LOG_RESULT_OK | 200, the whole file was sent; subject: the token role, data: the file id |
+| LOG_TYPE_LOGGER_READ_LOG | LOG_RESULT_FAILED | 200, but the transfer was cut; subject: the token role, data: the file id |
+
+Failures to open the file (400, 404, 409, 500) are not audit-logged.
+
+## Log file format
+
+A log file is ASCII text with CRLF line ends. The first line is a comment, `# <firmware name>`, for example
+`# Encedo nGINE FW v1.3.1`. Every other line has seven fields separated by `|`, the last one being the signature:
+
+```text
+<seq>|<ts>|<type>|<result>|<subject>|<data>|<sig>
+```
+
+| Field | Content |
+|---|---|
+| `seq` | Line number in hex, from 0 for the first line of the power-up and increasing by exactly 1. It is never reset during a power-up, so a gap means a deleted line. |
+| `ts` | Time of the write, unix time in hex. Until the clock is set in this power-up: seconds since power-up. |
+| `type` | Event type in hex, see [Event types](#event-types). |
+| `result` | Result in hex: `0` OK, `1` FAILED, `2` ERROR. |
+| `subject` | Who caused the event, as raw text (not encoded), at most 32 bytes, or empty: the token role (`U` user, `M` master), the `sub` of an external authenticator (its KID in base64), `auto` for the device itself. |
+| `data` | Event data, base64url without padding (up to 360 bytes decoded), or empty. Binary for most events, ASCII text for some (scopes, file ids). |
+| `sig` | Ed25519 signature (64 bytes, base64url without padding) over the line text up to and including the last `\|`, made with the current per-file signing key. |
+
+**Header line.** The first signed line of every file, and of every key segment, is the header: `type` 0
+(`LOG_TYPE_KEY_INIT`), `result` 0, `subject` `v2` (the format version), `data` = 96 bytes: the per-file Ed25519
+public key (32 bytes) followed by the device log key's Ed25519 signature over those 32 bytes (64 bytes). The header
+is itself signed with the new per-file key, like every other line. The per-file key pair is generated inside the
+device at every power-up; its private key never leaves the device.
+
+**Key rotation.** The device rotates the per-file key at the first event after midnight UTC. That event is still
+written and signed with the current key; the device notices the day change when it writes it, and then writes
+`LOG_TYPE_LOGGER_KEY_ROTATE` (type `32`) with `data` = the next public key (32 bytes), signed with the current key,
+immediately followed by a new header line for the next key; nothing else comes between the two. The rotation lines
+therefore carry the time of the first event of the new day, not 00:00. Each finished key segment is thus closed by
+its rotation line.
+
+**Lost events.** When events cannot be written (the queue stayed full for 5 s, the file is not writable, a line
+write or signature failed, or on EPA the MQTT broker is unavailable), they are dropped and counted. The count is
+written later as `LOG_TYPE_LOGGER_EVENTS_LOST` (type `33`, result 1), `data` = the number of dropped events
+(uint32 little-endian). Dropped events consume no `seq`, so they leave no gap.
+
+**Events before initialisation.** The log is written only once the device is initialised. Before that, events wait
+in RAM (up to 100; more are counted as lost) and are written, with the write time as `ts`, only when
+[`POST /api/auth/init`](authorization/initialisation.mdx#postAuthInit) follows in the same power-up. A restart before
+that loses them.
+
+### Example
+
+A file of a session that started at `62324f10` (2022-03-16 20:56:48 UTC), with a key rotation at midnight. It
+verifies against the `key` of the [`GET /api/logger/key` example](#getLoggerKey)
+(`x91qqQlmLfFx0MnarTDqaxWx7aFXV7SsuODw9PLKAck=`):
+
+```text
+# Encedo nGINE FW v1.3.1
+0|6|0|0|v2|rjA6hscmRFztKb8jaKarAk-eHj-Z-SqfkOFYI7wB1D7EMnx_LRD6mv8Gi21TYj4v3EUAVLsruflzngiEhuxLScNpE5JgvI3RirwbPXFVeyTyKU_CCTRl3XaanQk_IVwN|zm-vLUZRa9Ip9vhCLuDd3wWEG7NdFr25e2znxoAVYycAmMgx4HE1YoomkFWs8VlW5yLTTISsQfUHGZgXz36kDA
+1|6|1|0|||iIWZ1x7CLv01aGGTMLjzuTl1f-cvAVMwUPDEwiC6NWH8NuL2xVk9osQReFSqU3LatqASF4HNR4HM_XPWtSswBg
+2|6|7|0|||e0Tw9n6LVQICx610ZpJX-sK8QXncU912L6Q0ncgcbyp-dex9r45W7hvVnHOH-oO2tCjFqzEMhCL_AoSLLli5Bg
+3|62324f3e|13|0||Pk8yYg|EkwnZGnZ3aqNnwap9gv9hpyF3Mn_RcAoKY5BkaU74BtXeC5J602ZDqRYhO_Dm7nq-8XeJgnGsvnu41vbCXkMDA
+4|62324f4c|d|0|U|bG9nZ2VyOmdldCBrZXltZ210OnVzZTowYzFkMmUzZjQwNTE2MjczODQ5NWE2YjdjOGQ5ZWFmMA|MIvwE8upGEPzj5eM1VBfJhd7ZUgXAJCgpm8R-Pm0QL0dNU4lHI3SU2GyapVR0USWR8-neK8KIjRmoeRVH0-CBQ
+5|62324f61|20|0|U|DB0uP0BRYnOElaa3yNnq8A|Q7WfQE4mbllxO2ozSZTIg6oc-khIbfBVTaF2ec8zUR_7zanF4C0uCAx-GqxGKPXs_ReARo2MpZ-Qsqz53jNYCg
+6|62324f70|c|1|U|a2V5bWdtdDpnZW4|o4BSPqpBPLmdpQvnmFvjjYJvCjzr6yUbdonaQ8aX8dy4lTANsU0RCDjZJPntbCl6TRJOodT4o0OiUmPWV54UCQ
+7|62324f82|9|0|U||FQfodcOERJ2OUlFL2125Y-AAJ5D48dt4FOI1NcfeY1ISbAPcJF5StWMT_61I6M3Io6ypAh8sZxHNdkmR9kI-Bg
+8|62324f8a|b|0|U|NjIzMWEwYzQ|1BnQz7BtD9wiffxJ8rk_V1hz4iePfm_DRfOD128Z809CGHryXDXK4ph2dQydOuhDP6jH_KYUQtcCCLaZ_n3jCA
+9|62327bc7|20|0|U|DB0uP0BRYnOElaa3yNnq8A|ZyL5GjVCoeuZhh490KociQAHbKHOCkzN885cPAhR0-CpnoTQals_kdOs54B1kqTK1mUwMQZjMj5929RWra0RAQ
+a|62327bc7|32|0||0fEJoFbk5vpgGRuRV_jI1QQbv82K-3fQizNGuFR8gOE|vET4eqklVH8p6fZkWdpszHjn1FqPFbKh0Ymjw3Y1SmZ26Du9qMPv3NBixjB85zGehqF0eKRHEjXjJ4GatU44BQ
+b|62327bc7|0|0|v2|0fEJoFbk5vpgGRuRV_jI1QQbv82K-3fQizNGuFR8gOGJsT1L-lGi3KLD9TeTYM0nCH7ueQ96qfGlYmqfGFueByMYlxLl69v03m29SPiG4ZdvStSGSlYkGEUPxCBnUmsG|3k1fXP-e1qfpE-P18VBJt6UhMZ2sv5M93H1APy73DYfsa6WaMr_ahpLr5a43L9SWXFLTSVoYX6L2_goER1QoCQ
+c|62327be5|20|0|U|DB0uP0BRYnOElaa3yNnq8A|8mOrlatpXvpgsNDxlckaTcLrLvz4W1rtJKPYeoh4PtLioOKZ7hOWlr6aFTK9rgopb8a4sWZfLfZ-SsCfMJtcBw
+```
+
+| `seq` | Event | Meaning |
+|---|---|---|
+| 0 | `KEY_INIT` (0) | Header: the first per-file key, certified by the device log key. The clock is not set yet, so `ts` counts seconds since power-up; the log writer starts a few seconds after power-up (`ts` 6). |
+| 1 | `STARTUP` (1) | The device started. `ts` is the time of the write, so the events queued before the writer started carry its start time. |
+| 2 | `SELFTEST_PASSED` (7) | The power-up self-test passed. |
+| 3 | `RTC_SET` (13) | The clock was set by a check-in; `data` = the new time (uint32 LE, `0x62324f3e`). From here `ts` is unix time. |
+| 4 | `AUTH_SUCCESS_INTERNAL` (d) | User (`U`) logged in; `data` = the granted scopes, separated by spaces (`logger:get keymgmt:use:0c1d…eaf0`). |
+| 5 | `CRYPTO_EXDSA_SIGN` (20) | The user signed with key `0c1d2e3f405162738495a6b7c8d9eaf0` (`data` = KID, 16 bytes). |
+| 6 | `FAILED_SCOPE_CHECK` (c), FAILED | The user called an endpoint that needs `keymgmt:gen` (`data`) without that scope. |
+| 7 | `LOGGER_LIST_LOG` (9) | The user listed the log files. |
+| 8 | `LOGGER_READ_LOG` (b) | The user downloaded file `6231a0c4` (`data`, ASCII). |
+| 9 | `CRYPTO_EXDSA_SIGN` (20) | The first event after midnight UTC, still signed with the current key. It triggers the rotation. |
+| a | `LOGGER_KEY_ROTATE` (32) | The next per-file key (`data`), signed with the current key. Closes the first key segment. |
+| b | `KEY_INIT` (0) | Header of the new key segment: the next key, certified by the device log key and signed with the next key. |
+| c | `CRYPTO_EXDSA_SIGN` (20) | The next event, signed with the new key. |
+
+## Verifying a log file
+
+The check needs only the device log key (`key` of [`GET /api/logger/key`](#getLoggerKey), or a trusted record of
+it) and the file:
+
+1. Skip the `#` lines. Every other line must have seven fields.
+2. For every header line (`type` 0, `subject` `v2`): `data` is 96 bytes and its last 64 bytes are a valid Ed25519
+   signature of its first 32 bytes under the device log key. For every header after the first, the
+   `LOGGER_KEY_ROTATE` line before it carries the same 32 bytes in `data`.
+3. For every line, headers included: `sig` is a valid Ed25519 signature of the line text up to and including the last
+   `|`, under the public key of the most recent header.
+4. The first line has `seq` 0 and `seq` increases by exactly 1 from line to line.
+
+A gap in `seq` is a deleted line: nobody else can produce a line with the missing number. A line that fails step 3
+was modified, inserted, or taken from another file or key segment.
+
+:::warning What the check cannot show
+Lines missing at the very end of the file: the file has no end marker (the device stops by power-off), so the last
+valid line proves only that at least this much was written. Every finished key segment is closed by its rotation
+line, so this applies to the last segment of a file only.
+:::
+
+A complete verifier in Node.js (18 or later, no dependencies):
+
+```js
+// Verify an Encedo HEM audit log file (format v2) against the device log key.
+// Usage: node verify.mjs <key-base64> <file.log>
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+
+const [keyB64, file] = process.argv.slice(2);
+const edKey = (raw) => crypto.createPublicKey({key: {kty: 'OKP', crv: 'Ed25519', x: raw.toString('base64url')}, format: 'jwk'});
+const verify = (msg, sig, key) => sig.length === 64 && crypto.verify(null, msg, key, sig);
+
+const deviceKey = edKey(Buffer.from(keyB64, 'base64'));
+let fileKey = null;      // public key of the latest header
+const announced = [];    // public keys announced by LOGGER_KEY_ROTATE lines
+let expected = 0;        // next seq
+let ok = true;
+const fail = (n, msg) => { console.log(`line ${n}: ${msg}`); ok = false; };
+
+fs.readFileSync(file, 'utf8').split('\r\n').forEach((text, i) => {
+  const n = i + 1;
+  if (text === '' || text.startsWith('#')) return;
+  const f = text.split('|');
+  if (f.length !== 7) return fail(n, 'not 7 fields');
+  const [seq, , type, , subject, data] = f;
+  if (parseInt(seq, 16) !== expected) fail(n, `seq ${seq}, expected ${expected.toString(16)} (deleted lines)`);
+  expected = parseInt(seq, 16) + 1;
+  const signed = Buffer.from(text.slice(0, text.lastIndexOf('|') + 1));
+  const sig = Buffer.from(f[6], 'base64url');
+  const bin = Buffer.from(data, 'base64url');
+
+  if (type === '0' && subject === 'v2') {                 // header: per-file key || device signature
+    if (bin.length !== 96 || !verify(bin.subarray(0, 32), bin.subarray(32), deviceKey))
+      return fail(n, 'header not certified by the device log key');
+    if (fileKey && !announced.some((k) => k.equals(bin.subarray(0, 32))))
+      return fail(n, 'header key was not announced by LOGGER_KEY_ROTATE');
+    fileKey = edKey(bin.subarray(0, 32));
+  }
+  if (!fileKey) return fail(n, 'line before the first header');
+  if (!verify(signed, sig, fileKey)) return fail(n, 'bad signature (modified, inserted or foreign line)');
+  if (type === '32') announced.push(bin);                   // LOGGER_KEY_ROTATE: the next public key
+});
+console.log(ok ? 'OK: every line verifies, no gaps' : 'FAILED');
+```
+
+```bash
+$ node verify.mjs x91qqQlmLfFx0MnarTDqaxWx7aFXV7SsuODw9PLKAck= 62324f10.log
+OK: every line verifies, no gaps
+```
+
+For a stream of EPA MQTT messages, apply the same steps to the messages in `seq` order (one line per message, no CRLF)
+after dropping identical repeats.
+
+## Event types
+
+`type` values in hex, as written in the file. Unless stated otherwise, `subject` is the token role (or the
+external authenticator's `sub`) for events caused by an API call, and empty for events of the device itself. Multi-byte
+numbers in `data` are little-endian. See also [Events and logs](../../preliminary/general-information.md#events-and-logs)
+and the *Log entries* table of each operation.
+
+| `type` | Event | `data` and notes |
+|---|---|---|
+| 0 | `LOG_TYPE_KEY_INIT` | Header line, see [Log file format](#log-file-format). |
+| 1 | `LOG_TYPE_STARTUP` | Device started. |
+| 2 | `LOG_TYPE_REBOOT` | Reboot requested. |
+| 3 | `LOG_TYPE_SHUTDOWN` | Shutdown; also a remote lock or soft brick requested by a check-in. |
+| 4 | `LOG_TYPE_UPGRADE` | Firmware or management app upgrade. |
+| 5 | `LOG_TYPE_TRNG_FAILED` | Random number generator test failed. |
+| 6 | `LOG_TYPE_TLS_ERROR` | Result 2 (ERROR). Failed TLS handshakes are counted, not logged one by one: one line with `data` = the last error code and the count (2 × int32). It is written before the next other event, or about 60 s after the first counted failure. Socket errors and protocol-version mismatches are not counted. |
+| 7 | `LOG_TYPE_SELFTEST_PASSED` | Self-test at power-up or on request; result FAILED when a test failed. |
+| 8 | `LOG_TYPE_NON_SECURE_STATE` | The device entered a failure state (FLS). |
+| 9 | `LOG_TYPE_LOGGER_LIST_LOG` | Log files listed. |
+| a | `LOG_TYPE_LOGGER_DELETE_LOG` | Oldest log file removed at power-up (retention); subject `auto`, `data` = the removed id. |
+| b | `LOG_TYPE_LOGGER_READ_LOG` | Log file downloaded; `data` = the file id. |
+| c | `LOG_TYPE_FAILED_SCOPE_CHECK` | Access refused (403); `data` = the required scope. |
+| d | `LOG_TYPE_AUTH_SUCCESS_INTERNAL` | Login with the passphrase; subject `U` or `M`, `data` = the granted scopes, separated by spaces. |
+| e | `LOG_TYPE_AUTH_SUCCESS_EXTERNAL` | Login of an external authenticator. |
+| f | `LOG_TYPE_AUTH_PAIRED_EXTERNAL` | External authenticator paired; `data` = KID of the pairing record and the key storage counters. |
+| 12 | `LOG_TYPE_CONFIG_UPDATED` | Configuration changed. |
+| 13 | `LOG_TYPE_RTC_SET` | Clock set for the first time in this power-up: `data` = new time (uint32). A later check-in that moves the clock by more than 60 s: new time, old time (2 × uint32). |
+| 14 | `LOG_TYPE_KEY_GENERATION` | Key created; `data` = KID (16 bytes) and the key storage counters. |
+| 15 | `LOG_TYPE_KEY_DELETE` | Key deleted; `data` = KID and the key storage counters. |
+| 16 | `LOG_TYPE_KEY_IMPORT` | Key imported; `data` = KID and the key storage counters. |
+| 17 | `LOG_TYPE_KEY_USAGE_PKEY` | Use of a private key. |
+| 18 | `LOG_TYPE_KEY_INTEGRITY_ERROR` | Key storage check of the self-test (OK or FAILED); `data` = 6 × uint32: valid records, deleted, invalid, free chunks, broken ranges, chunks in broken ranges. |
+| 19 | `LOG_TYPE_KEY_ATTRIBUTES_CHANGED` | Key label / description updated; `data` = KID and the key storage counters. |
+| 1a | `LOG_TYPE_KEY_DERIVE` | Key derived; `data` = new KID, parent KID and the key storage counters. |
+| 1d | `LOG_TYPE_DEVICE_INITED` | Device initialised. |
+| 1e .. 2a | `LOG_TYPE_CRYPTO_*` | Cryptographic operations: 1e HMAC hash, 1f HMAC verify, 20 ExDSA sign, 21 ExDSA verify, 22 wrap, 23 unwrap, 24 encrypt, 25 decrypt, 26 ECDH, 27 ML-KEM encaps, 28 ML-KEM decaps, 29 ML-DSA sign, 2a ML-DSA verify. On success `data` = KID of the key used; see each operation. |
+| 2b | `LOG_TYPE_SYSTEM_ATTESTATION` | Attestation. |
+| 2c | `LOG_TYPE_STORAGE_DEFRAG` | Key storage reclaim, see [Storage reclaim](system/storage-reclaim.mdx). |
+| 2d | `LOG_TYPE_STORAGE_REPAIR` | Key storage repair; also a broken key chain found at boot (FAILED). |
+| 2e | `LOG_TYPE_CRYPTO_KDF` | KDF. |
+| 2f | `LOG_TYPE_CRYPTO_OTP` | HOTP / TOTP. |
+| 30, 31 | `LOG_TYPE_CRYPTO_PQC_XWING_ENCAPS` / `_DECAPS` | X-Wing encapsulation / decapsulation. |
+| 32 | `LOG_TYPE_LOGGER_KEY_ROTATE` | Per-file key rotation; `data` = the next public key (32 bytes). |
+| 33 | `LOG_TYPE_LOGGER_EVENTS_LOST` | Result 1; `data` = number of dropped events (uint32). |
+| 34 | `LOG_TYPE_STORAGE_UNLOCK` | PPA disk exposed to the USB host; `data` = `<disk>ro` or `<disk>rw` (ASCII), see [Storage](storage.mdx). |
+| 35 | `LOG_TYPE_STORAGE_LOCK` | PPA disk hidden; `data` = the disk digit (ASCII). |
+| 36 | `LOG_TYPE_CRYPTO_HPKE_SEAL` | HPKE seal; `data` = KID of the recipient key, or empty for a `pubkey` recipient. |
+| 37 | `LOG_TYPE_CRYPTO_HPKE_OPEN` | HPKE open; `data` = KID. |
+| 38 | `LOG_TYPE_FAULT_RESET` | Written at boot when the previous run ended in a reset by a fault handler; result 1, `data` = fault kind (1 byte: 0 HardFault, 1 BusFault, 2 UsageFault, 3 NMI, 4 DebugMon, 5 MemManage, 6 other) and the program counter (uint32). |
+| 39 | `LOG_TYPE_CONFIG_RESTORED` | Written at boot when the device configuration failed its integrity check (a save cut by a power loss). Result 0: restored from its backup copy, `data` = `iat` and `uts` of the copy (2 × uint32). Result 1: a damaged configuration without a usable copy, the defaults were loaded (the device is then not initialised), no `data`. A blank configuration (new device, after a wipe-out) is not logged. |
+
+The key storage counters at the end of the key events are two uint32 values after the operation: live (not deleted)
+records and used 32-byte chunks. They are absent when the storage could not be counted. Replies 401, 409 and 418 are
+never audit-logged.
+
+:::note Changed in 1.3.1
+New events `FAULT_RESET` (38) and `CONFIG_RESTORED` (39); `TLS_ERROR` counts the failed handshakes into one line;
+`RTC_SET` also for a check-in that moves the clock by more than 60 s; `KEY_DERIVE` carries the parent KID; the key
+events end with the key storage counters; `KEY_INTEGRITY_ERROR` carries 6 counters.
+:::

@@ -1,0 +1,130 @@
+---
+title: "API Reference"
+description: "Every operation of the Encedo HEM REST API, firmware 1.3.1: paths, parameters, request fields, status codes, required scopes and audit-log entries, grouped by topic."
+---
+
+This reference describes the REST API of the Encedo HEM with firmware **1.3.1** (`Encedo nGINE FW v1.3.1`), in both
+builds: **PPA** (the USB device with mass storage, web UI and file uploads) and **EPA** (the module with several HEM
+chips, without mass storage). Operations that exist in one build only say so at the top of their page. It is part of
+the Common Criteria guidance documentation (AGD) and covers all API operations. The reference of firmware 1.2.2 is
+still available from the version menu; the changes are listed in
+[What's new in 1.3](../../preliminary/whats-new.md).
+
+In all examples the factory-default host name of Encedo PPA, `my.ence.do`, is used. Replace it with the host name or
+address of your device. The API accepts JSON (`Content-Type: application/json`) and answers with JSON unless stated
+otherwise; binary values are standard base64 unless stated otherwise.
+
+Read these pages first:
+
+- [General information](../../preliminary/general-information.md): users and roles, access scopes and the
+  [access matrix](../../preliminary/general-information.md#access-matrix), the
+  [bearer token](../../preliminary/general-information.md#bearer-token-jwt), the
+  [status codes](../../preliminary/general-information.md#status-codes) and the
+  [events and logs](../../preliminary/general-information.md#events-and-logs).
+- [HTTP protocol details](../../preliminary/protocol.md): transport, HTTPS and the
+  [TLS requirement](../../preliminary/protocol.md#tls-required), the
+  [request limits](../../preliminary/protocol.md#request-limits), the
+  [processing order](../../preliminary/protocol.md#processing-order) of every request, CORS and keep-alive.
+
+## How to read an operation
+
+Each page documents one topic; each `##` section one operation (or a few variants of one operation, such as the paging
+forms of a list). A section contains:
+
+| Part | Meaning |
+|---|---|
+| **Allowed users** | The roles whose token is accepted: User (`U`), Master (`M`) and ExtAuth (a paired external authenticator app). |
+| **Required scope** | The scope value the bearer token must carry, for example `keymgmt:use:<KID>`. Scopes are matched exactly, except the storage scope `storage:disk<N>…`. |
+| Method and path | The HTTP method and the path; path parameters are written `{name}`. The section's anchor is the operation id (for example `ecdh.mdx#postCryptoEcdh`). |
+| Headers, Path Parameters, Request Body | One row per header, path segment and top-level JSON field. A red asterisk (<Req />) marks a required one. |
+| Response status code | Every status code of the operation, as tabs, with the example reply body or the causes of the error. Codes the server can return to any request (411, 412, 413, 414, 501, 503) are listed in one line under the tabs and explained in [Status codes](../../preliminary/general-information.md#status-codes). |
+| Check order | The order in which the device checks a request, so you can tell which error you get first when several apply. |
+| Possible values | One table per field with a fixed set of values. |
+| Response data | The fields of a successful reply. |
+| Log entries | What the operation writes to the [audit log](audit-log.mdx). |
+| Crypto flows | Links to the figures of the [annex](../crypto-flows/index.mdx) that show what the operation computes inside the device. |
+
+Notes headed *Changed in 1.3* list what differs from firmware 1.2.2.
+
+## System
+
+Device identity, status and configuration, the check-in with the Encedo backend, attestation, firmware and web-UI
+upgrades, reboot, shutdown, self-test and the key storage reclaim.
+
+| Page | What it covers |
+|---|---|
+| [Version & Status](system/version-and-status.mdx) | Hardware, firmware and bootloader identity; device state (open endpoints). |
+| [Checkin](system/checkin.mdx) | Remote check-in: trusted time, firmware verification, remote actions. |
+| [Configuration](system/configuration.mdx) | Read and change the configuration, wipe-out; factory provisioning (PPA). |
+| [Attestation](system/attestation.mdx) | Device certificate, signed attestation of the device and of a stored key. |
+| [Upgrade](system/upgrade/index.mdx) | Firmware and management app upgrade (PPA), low level USB mode. |
+| [Reboot](system/reboot.mdx), [Shutdown](system/shutdown.mdx) | Restart or stop the device. |
+| [Self-test](system/self-test.mdx) | Self-tests on demand, key storage statistics. |
+| [Storage reclaim](system/storage-reclaim.mdx) | Defragmentation of the key storage. |
+
+<ContentRef id="reference/api-reference/system/index" />
+
+## Authorization
+
+How a client gets a bearer token: the one-time initialisation (personalisation) of the device, the local passphrase
+login of the User or the Master, and the pairing and login of an external authenticator app.
+
+| Page | What it covers |
+|---|---|
+| [Initialisation](authorization/initialisation.mdx) | Personalise a new device: passphrases, configuration, device policy. |
+| [User authentication](authorization/user-authentication.mdx) | Log in with the passphrase and get a token with the requested scopes. |
+| [External authenticator](authorization/external-authenticator/index.mdx) | Pair an authenticator app ([registration](authorization/external-authenticator/registration.mdx)) and log in with it ([authentication](authorization/external-authenticator/authentication.mdx)). |
+
+<ContentRef id="reference/api-reference/authorization/index" />
+
+## Key Management
+
+Create, import, derive, list, search, read, update and delete the keys in the device's key storage.
+
+| Page | What it covers |
+|---|---|
+| [Create a key](key-management/create-a-key.mdx) | Generate a key inside the device; the list of key types. |
+| [Derive a key](key-management/derive-a-key.mdx) | Derive a new stored key from an existing one. |
+| [Import a key](key-management/import-a-key.mdx) | Import a public key or a key pair. |
+| [Update a key](key-management/update-a-key.mdx), [Delete a key](key-management/delete-a-key.mdx) | Change the label / description, remove a key. |
+| [Get a public key](key-management/get-a-public-key.mdx) | Read one key record with its public part. |
+| [List the keys](key-management/list-the-keys.mdx), [Search a key](key-management/search-a-key.mdx) | Page through the key storage, find keys by description. |
+
+<ContentRef id="reference/api-reference/key-management/index" />
+
+## Cryptography operations
+
+Operations that use the stored keys. The private and secret keys never leave the device.
+
+| Page | What it covers |
+|---|---|
+| [HMAC](cryptography-operations/hmac.mdx), [OTP](cryptography-operations/otp.mdx) | Message authentication codes; HOTP / TOTP one-time passwords. |
+| [ExDSA](cryptography-operations/exdsa.mdx) | ECDSA and EdDSA signatures. |
+| [ECDH](cryptography-operations/ecdh.mdx), [KDF](cryptography-operations/kdf.mdx) | Key agreement; key derivation from a stored secret. |
+| [Encryption](cryptography-operations/encryption/index.mdx) | [Encryption / decryption](cryptography-operations/encryption/encryption-decryption.mdx) and [key wrapping](cryptography-operations/encryption/wrap-unwrap.mdx). |
+| [Post-Quantum Cryptography](cryptography-operations/post-quantum-cryptography/index.mdx) | [ML-DSA](cryptography-operations/post-quantum-cryptography/ml-dsa.mdx), [ML-KEM](cryptography-operations/post-quantum-cryptography/ml-kem.mdx) and the hybrid [X-Wing](cryptography-operations/post-quantum-cryptography/x-wing.mdx). |
+| [HPKE](cryptography-operations/hpke.mdx) | Hybrid public key encryption (RFC 9180). |
+| [Random](cryptography-operations/random.mdx) | Random bytes from the device's generator. |
+
+<ContentRef id="reference/api-reference/cryptography-operations/index" />
+
+## Audit log
+
+The signed audit log of security events: the device log key (both builds), the list and download of the log files
+(PPA; EPA publishes its log over MQTT), the log file format and how to verify a file offline.
+
+<ContentRef id="reference/api-reference/audit-log" />
+
+## Storage
+
+Encedo PPA is also a secure USB flash drive: a plain disk (Disk0) and an encrypted disk (Disk1) that a token with a
+`storage:disk<N>` scope exposes to the USB host, read-only or writable, and hides again. PPA only.
+
+<ContentRef id="reference/api-reference/storage" />
+
+## Annex: crypto flows
+
+One figure per variant of every cryptographic and key-management operation: which request field becomes which input
+of the primitive, what stays inside the device and what is returned. The operation sections link to their figures.
+
+<ContentRef id="reference/crypto-flows/index" />

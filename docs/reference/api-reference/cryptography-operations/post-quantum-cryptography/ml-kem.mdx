@@ -1,0 +1,379 @@
+---
+title: "ML-KEM"
+description: "Encapsulates a fresh shared secret to a stored ML-KEM-512 / -768 / -1024 key and decapsulates it with the private key held in the device (FIPS 203)."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent. A master token
+(role `M`) is refused even with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+`ss` and `ct` are strict base64 (RFC 4648 §4, `+/` alphabet with `=` padding, no whitespace, never base64url). See
+[Encoding](../../../../preliminary/protocol.md#encoding).
+:::
+
+ML-KEM (FIPS 203, the former CRYSTALS-Kyber) is a post-quantum key-encapsulation mechanism. The **sender**
+encapsulates to the recipient's public key and gets a 32-byte shared secret `ss` plus a ciphertext `ct`; it sends `ct`
+to the recipient. The **recipient** decapsulates `ct` with its private key and gets the same `ss`. Both sides then
+derive their session keys from `ss`, for example with HKDF and a context
+string of their protocol.
+
+A typical flow with the HEM as the recipient:
+
+1. Create an ML-KEM key pair with [`POST /api/keymgmt/create`](../../key-management/create-a-key.mdx#postKeymgmtCreate)
+   (type `MLKEM512`, `MLKEM768` or `MLKEM1024`). The private key never leaves the device.
+2. Hand out its public key, read with [`GET /api/keymgmt/get/{kid}`](../../key-management/get-a-public-key.mdx#getKeymgmtGetKid)
+   (`pubkey`, the FIPS 203 encoded encapsulation key).
+3. The sender encapsulates with any FIPS 203 library, or with the HEM (`encaps` below, also to a public key imported
+   with [`POST /api/keymgmt/import`](../../key-management/import-a-key.mdx#postKeymgmtImport)).
+4. The HEM decapsulates the received `ct` (`decaps` below) and returns `ss`.
+
+Both operations return `ss` to the caller: it is a session secret of the client application, not a key kept in the
+device. If the secret should stay inside the device, use [HPKE](../hpke.mdx) with an ML-KEM suite: there the KEM
+secret only keys the AEAD and is never returned. For a hybrid with a classical curve, see [X-Wing](x-wing.mdx).
+
+| Key type (`alg`) | NIST category | Public key (`pubkey`) | Ciphertext `ct` | Shared secret `ss` |
+|---|---|---|---|---|
+| MLKEM512 | 1 | 800 bytes | 768 bytes | 32 bytes |
+| MLKEM768 | 3 | 1184 bytes | 1088 bytes | 32 bytes |
+| MLKEM1024 | 5 | 1568 bytes | 1568 bytes | 32 bytes |
+
+A key created with the mode `HPKE` (see [Possible `mode` values](../../key-management/create-a-key.mdx#possible-mode-values))
+can be encapsulated to here, but only [`POST /api/crypto/hpke/open`](../hpke.mdx#postCryptoHpkeOpen) can decapsulate
+with it: `decaps` refuses it, so its shared secrets never leave the device.
+
+## Encapsulate a shared secret
+
+<Endpoint method="POST" path="/api/crypto/pqc/mlkem/encaps" operationId="postCryptoPqcMlkemEncaps" />
+
+Generates a fresh 32-byte shared secret, encapsulates it to the stored ML-KEM key `kid` and returns the secret `ss`
+together with the ciphertext `ct` for the key holder ([KEM-1](../../../crypto-flows/post-quantum.mdx#fig-mlkem-encaps-1)).
+The randomness comes from the device DRBG. A new `ss` / `ct` pair is produced on every call.
+
+Encapsulation needs only the public key, so a host can do the same with any ML-KEM library. What the HEM adds is a
+trusted recipient key: one that was deliberately created or imported under a KID and that only a token with
+`keymgmt:use:<kid>` may use. The key is any ML-KEM key with a public part: a key pair made in the device (also one
+with the `HPKE` flag), or a public key stored with `keymgmt/import` (encapsulating to someone else's key).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-KEM key to encapsulate to, 32 hex characters (either case; the scope must use the same spelling). A key pair or an imported public key of type `MLKEM512`, `MLKEM768` or `MLKEM1024`. Any other key (ML-DSA, ECC, symmetric) → 400. |
+
+Other body fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff"
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "alg": "MLKEM768",
+  "ss": "q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4k=",
+  "ct": "jO9K17RcKEP4+BQkjQh88uU4MmtLc+t1awnBFPrrsNQOvjdGqUjTS05Xc9TC+n5pMYBUlSbxeJDvGs7osnkbocmECW574RKOLyofX6tP3bBX6nePsM6t8s4jRx4wzystcg3jGSg4zKATvESUEDH6gKHIOmCq0TWnzIuJf6mTCQ7zea9PVQiZg/UEE+s7vOJDp7UJtV8wja1Omvj1fWBl5Vn40FT6a4uWNsvLMC/d5jlgoqZC5Im+w99wbJkTLF0qpUAOis9Xq6AK9qHUZeiV6ujnQJfHQv5dLZ1iqmORV3RJQDNJwMAyVp5NTkKfIaPJVV10c5+rkgKsLD2nJ0oSE0DhIXcsK+iOH58l9vK6sYripKqx0li9l6D/ihYMP9kPZMPf5sRm3kjvk2SfswmEqS6+iXFCnslAJyQaXTW0RRsqi12qihwXsAKRuRF7lY7+kcF2sE6fnVJMuI3qr4oGjATBwFEwFeZlmYIFbtEz1419vP2FBqEc2mGISS+t6VwJNZewoZuyoI77vzFsD51tOSpG3iT1jhOP00uBpdbuK1N53ErSuC7i/ZEL3vba2HjegWWfMo3emICPrMHl5H2jXGgAjKvyOE2anYQt8FlL9951xHFTTJg17gbQdlKxPgaZxGanRmf58UZ5ZWIRZfwNdhdyoahsYlAWeDIUalge/OwAT2iOc1BjTqB77W2xFXNIvQHZJ2DQD+u8kxOusRbj41lwTcUQ8jxyhsFrsPnpGNkPRe+0yyXKPKdlsFQHDGt8VuujknjLOPATUdVN94urrBVmoMvzg8O/HounvXaxwZ+Pf+1+Da5DTnRAbN3QBFmVIQFmeHdbh6URb7wyeofpPYqFpfCQ/Sj14vrqWRGdkdYPvupiIB5SqsG5GM0c9aS78ijvSTJQzNZo09jr7k/22XzdqE188OhgzP7nU/KEYvEg6Fwg4uS2uQ2vVQKFRcrJLI9L8XyTe5xBcj1nz5JrUtd/X9b4ePraVIXW81uwTKn+OXjDs04aG4TfekDw1ooyBU0I/GHLb9BXqXb0zDBsqk64srlMOgoqKeQSH81nUeCSNSyVWQoJSG4tz65fGMzWmWZcMCanLbjYyNmUO8g5UHDOiGtIgtZEgGMGAg5MNxrw/XWWKo5NzqOrVOnZImA+YOWeiBhTNABWRl3ZTPTSVcYuxtrHwIixsXptcMC19KfR3Mj3zmhqji+b8TGuMwE8KFKdt6hnddbLe/djl8MumtHpgrwqwT+Dt8mzElNmHXTSCXGhDPLDpX0VZkWXT++i57N8ExGoFax6jvW4v4RHfeekRL4AQdoLvgbQxMMlrGc813v9BuON7EwMEty8in2aRe/w3DCxKcHCndUCpIB6r/fFvg32FL/OvesazdfeiKCI7Bwp9MJAaOHxLbHh/5UnnzcnFqsPHNAihsaEFI1Gw1XMJqcyLnCRo/fRw2g7ZKk="
+}
+```
+
+`ss` is 32 bytes; `ct` has the ciphertext size of the key's parameter set (1088 bytes for ML-KEM-768).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+
+Rejected by the operation (audit result FAILED):
+
+- The key is not an ML-KEM key with a public part (an ML-DSA, ECC or symmetric key).
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The ML-KEM encapsulation failed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when `kid` is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the working buffers or the reply.
+- The DRBG could not be initialised.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 500 (working buffers) → 500 (DRBG) → key lookup (404 / 409 / 400 not
+an ML-KEM key) → 406 (encapsulation) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `alg` | String | Parameter set of the key: `MLKEM512`, `MLKEM768` or `MLKEM1024`. |
+| `ss` | String | Shared secret, 32 bytes, base64 (44 characters). Wiped from the device buffers after the reply. |
+| `ct` | String | Ciphertext for the key holder, base64: 768 bytes (ML-KEM-512), 1088 bytes (ML-KEM-768) or 1568 bytes (ML-KEM-1024). |
+
+:::note Changed in 1.3
+- Imported ML-KEM public keys are accepted (1.2.2: only key pairs generated in the device).
+- An unknown key is answered with 404 and a key that is not an ML-KEM key with 400 (1.2.2: 406 for both); a key
+  storage that is not ready with 409.
+- The scope must match `keymgmt:use:<kid>` exactly.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_PQC_MLKEM_ENCAPS | LOG_RESULT_OK | 200; data: the KID |
+| LOG_TYPE_CRYPTO_PQC_MLKEM_ENCAPS | LOG_RESULT_FAILED | 400 (not an ML-KEM key), 404, 406, 409 (key storage), 500 (DRBG) |
+| LOG_TYPE_CRYPTO_PQC_MLKEM_ENCAPS | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+A 500 for the working buffers or for the reply allocation is not logged; a 500 while encoding the reply comes after
+the `OK` entry. 401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [KEM-1. Encapsulate](../../../crypto-flows/post-quantum.mdx#fig-mlkem-encaps-1)
+
+## Decapsulate a shared secret
+
+<Endpoint method="POST" path="/api/crypto/pqc/mlkem/decaps" operationId="postCryptoPqcMlkemDecaps" />
+
+Decapsulates the ciphertext `ct` with the stored ML-KEM private key `kid` and returns the 32-byte shared secret
+`ss`, the same value the sender got from its encapsulation
+([KEM-2](../../../crypto-flows/post-quantum.mdx#fig-mlkem-decaps-1)). No randomness is used.
+
+The key must be an ML-KEM private key generated in the device (created with
+[`POST /api/keymgmt/create`](../../key-management/create-a-key.mdx#postKeymgmtCreate)) and without the `HPKE` flag.
+Imported public keys, other key families and keys with the `HPKE` flag are refused with 400 (an `HPKE` key pair is
+opened only through [`POST /api/crypto/hpke/open`](../hpke.mdx#postCryptoHpkeOpen)).
+
+:::warning Implicit rejection
+ML-KEM never reports a wrong ciphertext. A `ct` of the right size that was changed, corrupted or made for another
+key still gives 200, with an unrelated pseudorandom `ss` (FIPS 203 implicit rejection). Always authenticate what
+you derive from `ss` (for example by using it as an AEAD key, or by checking a MAC or a key-confirmation value)
+before you trust it.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The ML-KEM private key, 32 hex characters (either case; the scope must use the same spelling). A key pair of type `MLKEM512`, `MLKEM768` or `MLKEM1024` generated in the device, without the `HPKE` flag; anything else → 400 after the lookup. |
+| `ct`<Req /> | String | Ciphertext from the encapsulation, strict base64, decoded exactly the ciphertext size of the key: 768 bytes (ML-KEM-512), 1088 bytes (ML-KEM-768) or 1568 bytes (ML-KEM-1024). Missing, not a string, empty, not strict base64, longer than 1568 bytes or not matching the key → 400. |
+
+Other body fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ct": "jO9K17RcKEP4+BQkjQh88uU4MmtLc+t1awnBFPrrsNQOvjdGqUjTS05Xc9TC+n5pMYBUlSbxeJDvGs7osnkbocmECW574RKOLyofX6tP3bBX6nePsM6t8s4jRx4wzystcg3jGSg4zKATvESUEDH6gKHIOmCq0TWnzIuJf6mTCQ7zea9PVQiZg/UEE+s7vOJDp7UJtV8wja1Omvj1fWBl5Vn40FT6a4uWNsvLMC/d5jlgoqZC5Im+w99wbJkTLF0qpUAOis9Xq6AK9qHUZeiV6ujnQJfHQv5dLZ1iqmORV3RJQDNJwMAyVp5NTkKfIaPJVV10c5+rkgKsLD2nJ0oSE0DhIXcsK+iOH58l9vK6sYripKqx0li9l6D/ihYMP9kPZMPf5sRm3kjvk2SfswmEqS6+iXFCnslAJyQaXTW0RRsqi12qihwXsAKRuRF7lY7+kcF2sE6fnVJMuI3qr4oGjATBwFEwFeZlmYIFbtEz1419vP2FBqEc2mGISS+t6VwJNZewoZuyoI77vzFsD51tOSpG3iT1jhOP00uBpdbuK1N53ErSuC7i/ZEL3vba2HjegWWfMo3emICPrMHl5H2jXGgAjKvyOE2anYQt8FlL9951xHFTTJg17gbQdlKxPgaZxGanRmf58UZ5ZWIRZfwNdhdyoahsYlAWeDIUalge/OwAT2iOc1BjTqB77W2xFXNIvQHZJ2DQD+u8kxOusRbj41lwTcUQ8jxyhsFrsPnpGNkPRe+0yyXKPKdlsFQHDGt8VuujknjLOPATUdVN94urrBVmoMvzg8O/HounvXaxwZ+Pf+1+Da5DTnRAbN3QBFmVIQFmeHdbh6URb7wyeofpPYqFpfCQ/Sj14vrqWRGdkdYPvupiIB5SqsG5GM0c9aS78ijvSTJQzNZo09jr7k/22XzdqE188OhgzP7nU/KEYvEg6Fwg4uS2uQ2vVQKFRcrJLI9L8XyTe5xBcj1nz5JrUtd/X9b4ePraVIXW81uwTKn+OXjDs04aG4TfekDw1ooyBU0I/GHLb9BXqXb0zDBsqk64srlMOgoqKeQSH81nUeCSNSyVWQoJSG4tz65fGMzWmWZcMCanLbjYyNmUO8g5UHDOiGtIgtZEgGMGAg5MNxrw/XWWKo5NzqOrVOnZImA+YOWeiBhTNABWRl3ZTPTSVcYuxtrHwIixsXptcMC19KfR3Mj3zmhqji+b8TGuMwE8KFKdt6hnddbLe/djl8MumtHpgrwqwT+Dt8mzElNmHXTSCXGhDPLDpX0VZkWXT++i57N8ExGoFax6jvW4v4RHfeekRL4AQdoLvgbQxMMlrGc813v9BuON7EwMEty8in2aRe/w3DCxKcHCndUCpIB6r/fFvg32FL/OvesazdfeiKCI7Bwp9MJAaOHxLbHh/5UnnzcnFqsPHNAihsaEFI1Gw1XMJqcyLnCRo/fRw2g7ZKk="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "alg": "MLKEM768",
+  "ss": "q83vASNFZ4mrze8BI0VniavN7wEjRWeJq83vASNFZ4k="
+}
+```
+
+Also returned for a wrong `ct` of the right size, with an unrelated `ss` (implicit rejection, see above).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `ct` is missing, not a string, empty, not strict base64 or longer than 1568 bytes decoded.
+
+Rejected by the operation (audit result FAILED):
+
+- The key is not an ML-KEM private key generated in the device (an imported public key, an ML-DSA, ECC or symmetric
+  key), or it has the `HPKE` flag.
+- The decoded length of `ct` is not the ciphertext size of the key (768 / 1088 / 1568 bytes).
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The ML-KEM decapsulation failed (not for a wrong `ct` of the right size, which gives 200).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when `kid` is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the shared-secret buffer or the reply.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`ct`: missing, not strict base64, longer than 1568 bytes) → 500
+(buffer) → key lookup (404 / 409) → 400 (key type or `HPKE` flag, `ct` length not matching the key) → 406
+(decapsulation) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `alg` | String | Parameter set of the key: `MLKEM512`, `MLKEM768` or `MLKEM1024`. |
+| `ss` | String | Shared secret, 32 bytes, base64 (44 characters). Wiped from the device buffers after the reply. |
+
+:::note Changed in 1.3
+- The reply carries `alg`, the parameter set of the key (the 1.2.2 reference showed `ss` only).
+- A key that is not an ML-KEM private key, or a `ct` of the wrong length, is answered with 400 and an unknown key
+  with 404 (1.2.2: 406); a key storage that is not ready with 409.
+- Keys with the `HPKE` flag are refused (400); they are opened with `hpke/open` only.
+- The scope must match `keymgmt:use:<kid>` exactly.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_PQC_MLKEM_DECAPS | LOG_RESULT_OK | 200 (also for an implicitly rejected `ct`); data: the KID |
+| LOG_TYPE_CRYPTO_PQC_MLKEM_DECAPS | LOG_RESULT_FAILED | 400 (key type, `HPKE` flag, `ct` length), 404, 406, 409 (key storage) |
+| LOG_TYPE_CRYPTO_PQC_MLKEM_DECAPS | LOG_RESULT_ERROR | 400 before the operation |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+A 500 for the shared-secret buffer or for the reply allocation is not logged; a 500 while encoding the reply comes
+after the `OK` entry. 401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [KEM-2. Decapsulate](../../../crypto-flows/post-quantum.mdx#fig-mlkem-decaps-1)

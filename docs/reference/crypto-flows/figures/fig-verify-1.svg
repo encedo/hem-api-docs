@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 332" role="img" aria-label="ECDSA verify with the hash inside: e = H(msg), r || s checked against Q."><defs><marker id="ver1-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="ver1-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="ver1-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="332" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<rect class="lane" x="250" y="0" width="640" height="332" rx="6"></rect>
+<text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="910" y="0" width="210" height="332" rx="6"></rect>
+<text class="lh" x="1015" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1015" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="328"></line>
+<line class="bnd" x1="900" y1="4" x2="900" y2="328"></line>
+<text class="bl" x="240" y="324" text-anchor="middle" transform="rotate(-90 240 324)" dy="-4">TLS</text>
+<rect class="box chip " x="12" y="50" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="67" text-anchor="middle">kid</text>
+<text class="bs" x="115" y="82" text-anchor="middle">32 hex, key with a public part</text>
+<polyline class="ln pub" points="218,70 265,70" marker-end="url(#ver1-pub)"></polyline>
+<rect class="box " x="265" y="44" width="160" height="60" rx="4"></rect>
+<text class="bt" x="345" y="63.5" text-anchor="middle">stored key kid</text>
+<text class="bs" x="345" y="78.5" text-anchor="middle">Q (key pair or</text>
+<text class="bs" x="345" y="93.5" text-anchor="middle">imported public key)</text>
+<polyline class="ln pub" points="425,74 470,74" marker-end="url(#ver1-pub)"></polyline>
+<text class="al pub" x="447" y="68" text-anchor="middle">Q</text>
+<rect class="box " x="470" y="44" width="400" height="85" rx="4"></rect>
+<text class="bt" x="670" y="68.5" text-anchor="middle">ECDSA verify</text>
+<text class="bs" x="670" y="83.5" text-anchor="middle">e = H(msg)</text>
+<text class="bs" x="670" y="98.5" text-anchor="middle">verified = Verify(Q, e, r, s)</text>
+<text class="bs" x="670" y="113.5" text-anchor="middle">invalid / library error → false</text>
+<rect class="box chip " x="12" y="155" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="172" text-anchor="middle">alg</text>
+<text class="bs" x="115" y="187" text-anchor="middle">SHA256/384/512WithECDSA</text>
+<polyline class="ln pub" points="218,175 500,175 500,129" marker-end="url(#ver1-pub)"></polyline>
+<text class="al pub" x="494" y="169" text-anchor="end">H</text>
+<rect class="box chip " x="12" y="210" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="227" text-anchor="middle">msg</text>
+<text class="bs" x="115" y="242" text-anchor="middle">base64, 1..2048 B</text>
+<polyline class="ln pub" points="218,230 670,230 670,129" marker-end="url(#ver1-pub)"></polyline>
+<text class="al pub" x="664" y="224" text-anchor="end">msg</text>
+<rect class="box chip " x="12" y="265" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="282" text-anchor="middle">sign</text>
+<text class="bs" x="115" y="297" text-anchor="middle">base64 r ‖ s, 2 × curve size</text>
+<polyline class="ln pub" points="218,285 840,285 840,129" marker-end="url(#ver1-pub)"></polyline>
+<text class="al pub" x="834" y="279" text-anchor="end">r ‖ s</text>
+<polyline class="ln out" points="870,72 920,72" marker-end="url(#ver1-out)"></polyline>
+<rect class="box chip out " x="920" y="50" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="69" text-anchor="middle">verified</text>
+<text class="bs" x="1014" y="84" text-anchor="middle">true | false</text>
+</svg>

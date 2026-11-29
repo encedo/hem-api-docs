@@ -1,0 +1,425 @@
+---
+title: "Management app"
+description: "Upload, verify and activate a new version of the management web application built into Encedo PPA; signature and integrity are checked before it is installed."
+---
+
+<Roles user master ext />
+
+<Scope main="system:upgrade" alt="system:config" />
+
+On an initialised device the token must carry exactly the scope `system:upgrade` or `system:config` (any role). On a
+device that is not initialised no token is needed (a token that is sent must still be valid).
+
+:::warning PPA only
+The management app (the web application that the device serves from its internal disk) exists on Encedo PPA only.
+On Encedo EPA the upload is refused with 400 (413 when the file name is missing or the body is over 16 MiB), and
+`check_ui` / `install_ui` answer 404 after the access check.
+:::
+
+:::info
+TLS is not required: the app can be installed also on a device whose HTTPS server does not run. The archive is
+signed, so its integrity and origin are checked by the device whatever the transport.
+:::
+
+## Update procedure {/* #update-procedure */}
+
+The app is delivered by Encedo as a signed tar archive, `webroot.tar`. Installing it takes three steps:
+
+1. [Upload](#postSystemUpgradeUploadUi) the archive with `POST /api/system/upgrade/upload_ui`.
+2. [Check](#getSystemUpgradeCheckUi) it with `GET /api/system/upgrade/check_ui`. The first call starts the check in
+   the background (201); poll the same URL (202 while it runs) until it answers 200 (passed) or 406 (failed). The
+   result is reported **once**: the call after it starts a new check.
+3. [Install](#getSystemUpgradeInstallUi) it with `GET /api/system/upgrade/install_ui` right after the 200. The new
+   version is active at once, without a reboot; reload the app in the browser.
+
+After the install [`GET /api/system/version`](../version-and-status.mdx#getSystemVersion) reports the hash of the new
+app in `uis`. A [factory wipe](../configuration.mdx#wipe-the-device) formats the internal disk and removes the app;
+on the wiped device, which is not initialised, the app can be installed again without a token.
+
+```bash
+# 1. upload (on a device that is not initialised, leave out the Authorization header)
+curl -X POST http://my.ence.do/api/system/upgrade/upload_ui \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  -H 'Content-Disposition: attachment; filename="webroot.tar"' \
+  --data-binary @webroot.tar
+
+# 2. check: repeat until the status is 200 (passed) or 406 (failed)
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  http://my.ence.do/api/system/upgrade/check_ui
+
+# 3. install right after the 200
+curl -H "Authorization: Bearer $TOKEN" http://my.ence.do/api/system/upgrade/install_ui
+```
+
+## Upload the app archive
+
+<Endpoint method="POST" path="/api/system/upgrade/upload_ui" operationId="postSystemUpgradeUploadUi" />
+
+Stores a signed app archive on the device as `webroot.tar`, replacing an older upload, for
+[`check_ui`](#getSystemUpgradeCheckUi) and [`install_ui`](#getSystemUpgradeInstallUi). The request body is the raw
+file: not multipart and not JSON. Any `Content-Type` other than `application/json…` makes the request an upload;
+with a JSON content type the request goes to the JSON API, which has no such route (404). The upload does not
+change the state of `check_ui`.
+
+While a `check_ui` task is reading the archive (signature check, unpacking) the upload fails with 500 before the
+body is read: poll `check_ui` until it has finished before you upload a new archive.
+
+The whole body must arrive within 15 s plus 1 s per 32 KB of `Content-Length` (about 9 minutes for 16 MiB), with no
+gap of more than 5 s; otherwise the upload fails with 406. Every reply to an upload carries `Connection: close`;
+after a failed upload the device closes the connection.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised. |
+| Content-Type | String | `application/octet-stream` recommended. Any value except `application/json…`, or none. |
+| Content-Length<Req /> | Integer | Size of the archive in bytes, 1 .. 16 777 216 (16 MiB). |
+| Content-Disposition<Req /> | String | `attachment; filename="webroot.tar"`. The `filename` parameter is required (value quoted or unquoted) and must be `webroot.tar`, case-insensitive. |
+| Expect | String | Optional `100-continue`: the device answers `HTTP/1.1 100 Continue` after the access, busy and name checks, before it reads the body, so a refused upload does not have to be sent. |
+
+#### Request Body
+
+The raw signed tar archive (`application/octet-stream`), 1 .. 16 777 216 bytes, exactly as published by Encedo. Its
+signature and content are verified by `check_ui`.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- The whole body was received and stored. Empty body, `Connection: close`. Continue with `check_ui`.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The file name is not 1 .. 24 characters of `A-Z a-z 0-9 . _ -`, starts with `.`, or is not `webroot.tar`.
+- EPA build: every upload is refused.
+- `Content-Length` is 0 or not a plain number.
+- A folded (continuation) header line, or an `Origin` header longer than 256 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired (also on a device that is not initialised).
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- The request was sent with a JSON `Content-Type`.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The body ended before `Content-Length` bytes arrived: the client closed the connection, no data for 5 s, or the
+  body deadline (15 s + 1 s per 32 KB) passed. Upload again.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress (`install_fw`, `install_ui`, `usbmode`).
+- The disks are being formatted.
+- A running `check_ui` does not cause a 409 (see 500). The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" title="Protocol error - request body too big">
+
+- `Content-Disposition` has no `filename` parameter.
+- `Content-Length` is larger than 16 MiB.
+- Sent before the body is read; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The file could not be created on the device: a running `check_ui` task has the archive open (wait until
+  `check_ui` has finished), or out of memory / file system error. Sent before the body is read.
+- Writing the file failed (disk full, card error): the upload stops, the rest of the body is not read and the
+  partial file is removed.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+413 (no file name / over 16 MiB) → 400 (file name rule) → 400 (EPA) → 401 (no token, initialised device) → 403
+(scope) → 409 (install / disk format) → 400 (not `webroot.tar`) → `100 Continue` → 500 (file cannot be created) →
+body → 406 / 500 / 200.
+
+</details>
+
+:::note Changed in 1.3
+- The file name must be `webroot.tar`; refused with 409 while a software install is in progress, and 1.3.1: while
+  the disks are being formatted.
+- 1.3.1: the scope `system:config` is accepted as well as `system:upgrade`.
+- 1.3.1: the whole body must arrive within its deadline, and the connection is closed after a failed upload.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+
+The upload itself is not audit-logged; the install is.
+
+## Check the uploaded app
+
+<Endpoint method="GET" path="/api/system/upgrade/check_ui" operationId="getSystemUpgradeCheckUi" />
+
+Verifies the uploaded archive and unpacks it next to the running app, ready for
+[`install_ui`](#getSystemUpgradeInstallUi). The check runs as a background task: a call while no check is running
+starts one (201), calls while it runs answer 202, and the first call after it has finished reports the result once,
+200 (passed) or 406 (failed). That call resets the state, so the call after it starts a new check (201). Call
+`install_ui` right after the 200.
+
+The archive passes when all of these hold, in this order:
+
+1. **Signature:** the archive ends with the signer's Ed25519 public key (32 B) and the signature (64 B). The
+   signature must verify, and the signer must be one of the three management-app publisher keys built into the
+   firmware (see below).
+2. **Tar headers:** every file name in a tar header is NUL-terminated and the archive ends with the end-of-archive
+   block; otherwise nothing is unpacked.
+3. **Unpacking:** the archive unpacks completely (no short read, header checksum or write error, disk not full) and
+   contains at least one file.
+4. **Manifest:** the archive contains a `manifest` file in `sha256sum` format (64 hex characters, separator, path
+   `./name`). Every listed file must exist with that SHA-256, and every file of the archive must be listed. A file
+   of 0 bytes counts as missing, so an archive that contains an empty file always fails.
+
+A failure at any step removes the unpacked files, so a failed check always ends with 406 and nothing can be
+installed. The check is not audit-logged. It works also while a software install is in progress; it is refused (409)
+only while the disks are being formatted.
+
+<details>
+<summary>Management-app publisher keys (Ed25519, hex)</summary>
+
+```
+4a6f1c49f46f4652e0472110504d22fdd907952858110ec9038f5e5ddedf1d9a
+f38106f3b65e7a3febc5fc5e15315acaffc05e95ed11f928d59b2d430861abd0
+b4588fb95e59b4ac0ad19ccde00587e15dbd15f0c0f85d31bf1bbce689c1b9dd
+```
+
+</details>
+
+:::note
+A check started without an uploaded archive still answers 201 and then fails (406), unless a version unpacked by an
+earlier passed check is still waiting to be installed: then it answers 200 and `install_ui` installs that version.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- The check has finished and passed; the new version is unpacked and [`install_ui`](#getSystemUpgradeInstallUi)
+  may be called. Reported once. Empty body.
+
+</ResponseCode>
+<ResponseCode code="201" title="Created">
+
+- The check has just been started. Poll again. Empty body.
+
+</ResponseCode>
+<ResponseCode code="202" title="Accepted">
+
+- The check is still running. Poll again. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- EPA build.
+- The path is not exactly `/api/system/upgrade/check_ui` (trailing `/`, query string).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The check has finished and failed: bad signature or a signer that is not a management-app publisher, a tar header
+  without a terminated name, the archive could not be unpacked or holds no file, or the manifest check failed.
+- No archive was uploaded (and no earlier passed check is waiting).
+- Reported once; the next call starts a new check.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The check task could not be started (out of memory). The next call starts again.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (no token, initialised device) → 403 (scope) → 409 (disk format) → 404 (sub-path, EPA) → state: 201 / 500 (idle)
+/ 202 (running) / 200 / 406 (finished).
+
+</details>
+
+:::note Changed in 1.3
+- 1.3.1: only archives signed by one of the management-app publisher keys are accepted (before, any signer whose
+  signature verified).
+- 1.3.1: tar headers are checked, and an archive that cannot be unpacked completely or holds no file fails with 406
+  (it passed with 200 before and could be installed).
+- 1.3.1: the manifest is checked strictly (exact hash format, every file of the archive listed).
+- 1.3.1: refused with 409 while the disks are being formatted.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+
+The check itself is not audit-logged.
+
+## Install the checked app
+
+<Endpoint method="GET" path="/api/system/upgrade/install_ui" operationId="getSystemUpgradeInstallUi" />
+
+Activates the version unpacked by a passed [`check_ui`](#getSystemUpgradeCheckUi): the running app is moved aside as
+a backup (replacing an older backup), the new version takes its place, the app hash reported as `uis` by
+[`GET /api/system/version`](../version-and-status.mdx#getSystemVersion) is recomputed and the uploaded archive is
+deleted. There is no reboot; the new version is served at once, and the connection may stay open.
+
+The signature and manifest are not checked again here: the install only needs a version that passed `check_ui`.
+If the new version cannot be moved into place, the previous one is put back (500). While the install runs the device
+is busy: the uploads, reboot, shutdown, storage reclaim and the other endpoints that check for a software install
+answer 409. A finished `check_ui` result that was not yet reported is discarded.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- The new version is active. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- EPA build.
+- The path is not exactly `/api/system/upgrade/install_ui` (trailing `/`, query string).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- No version passed `check_ui`: nothing has been unpacked (no check, or the check failed).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is already in progress (`install_fw`, `install_ui`, `usbmode`).
+- `check_ui` is still running (the new version is only partly unpacked): poll `check_ui` until it answers 200.
+- The disks are being formatted (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The new version could not be moved into place (or the running one aside); the previous version is put back when it
+  had been moved.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (no token, initialised device) → 403 (scope) → 409 (disk format) → 404 (sub-path, EPA) → 409 (install in
+progress) → 409 (`check_ui` running) → 406 (nothing unpacked) → 500 (move failed) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- A missing current app no longer stops the install, and a failed move answers 500 with the previous version put
+  back (it was reported as 200).
+- 1.3.1: refused with 409 while the disks are being formatted; a failed `check_ui` never leaves a version that could
+  be installed.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+| LOG_TYPE_UPGRADE | LOG_RESULT_ERROR | 409 (install in progress, `check_ui` running) |
+| LOG_TYPE_UPGRADE | LOG_RESULT_FAILED | 406, 500 |
+| LOG_TYPE_UPGRADE | LOG_RESULT_OK | 200 |
+
+The subject is the token `sub`; it is empty when the call was made without a token on a device that is not
+initialised.

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 403" role="img" aria-label="Encrypt with a stored AES-256 key in ChaCha20-Poly1305: the device draws a 12 B nonce and returns ciphertext, nonce and a 16 B tag over the message and the aad."><defs><marker id="enc3-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc3-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="enc3-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="403" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">JSON fields</text>
+<rect class="lane" x="250" y="0" width="640" height="403" rx="6"></rect>
+<text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="910" y="0" width="210" height="403" rx="6"></rect>
+<text class="lh" x="1015" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1015" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="399"></line>
+<line class="bnd" x1="900" y1="4" x2="900" y2="399"></line>
+<text class="bl" x="240" y="395" text-anchor="middle" transform="rotate(-90 240 395)" dy="-4">TLS</text>
+<rect class="box chip " x="12" y="50" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="67" text-anchor="middle">kid</text>
+<text class="bs" x="115" y="82" text-anchor="middle">32 hex, AES-256 key</text>
+<polyline class="ln pub" points="218,70 265,70" marker-end="url(#enc3-pub)"></polyline>
+<rect class="box key" x="265" y="44" width="160" height="60" rx="4"></rect>
+<text class="bt" x="345" y="71" text-anchor="middle">stored key kid</text>
+<text class="bs" x="345" y="86" text-anchor="middle">K, 256 bits</text>
+<polyline class="ln sec" points="425,74 470,74" marker-end="url(#enc3-sec)"></polyline>
+<text class="al sec" x="447" y="68" text-anchor="middle">K</text>
+<rect class="box " x="265" y="124" width="160" height="52" rx="4"></rect>
+<text class="bt" x="345" y="147" text-anchor="middle">device RNG</text>
+<text class="bs" x="345" y="162" text-anchor="middle">random nonce, 12 B</text>
+<polyline class="ln pub" points="425,150 470,150" marker-end="url(#enc3-pub)"></polyline>
+<text class="al pub" x="447" y="144" text-anchor="middle">N</text>
+<rect class="box " x="470" y="44" width="400" height="156" rx="4"></rect>
+<text class="bt" x="670" y="111.5" text-anchor="middle">ChaCha20-Poly1305 (RFC 8439)</text>
+<text class="bs" x="670" y="126.5" text-anchor="middle">C, T = AEAD-Enc(K, N, msg, aad)</text>
+<text class="bs" x="670" y="141.5" text-anchor="middle">T: 16 B</text>
+<rect class="box chip " x="12" y="226" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="243" text-anchor="middle">alg</text>
+<text class="bs" x="115" y="258" text-anchor="middle">CHACHA20-POLY1305</text>
+<polyline class="ln pub" points="218,246 500,246 500,200" marker-end="url(#enc3-pub)"></polyline>
+<text class="al pub" x="494" y="240" text-anchor="end">cipher</text>
+<rect class="box chip " x="12" y="281" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="298" text-anchor="middle">msg</text>
+<text class="bs" x="115" y="313" text-anchor="middle">base64, 1..2048 B</text>
+<polyline class="ln pub" points="218,301 670,301 670,200" marker-end="url(#enc3-pub)"></polyline>
+<text class="al pub" x="664" y="295" text-anchor="end">msg</text>
+<rect class="box chip " x="12" y="336" width="206" height="40" rx="4"></rect>
+<text class="bt" x="115" y="353" text-anchor="middle">aad</text>
+<text class="bs" x="115" y="368" text-anchor="middle">base64, 1..256 B, optional</text>
+<polyline class="ln pub" points="218,356 840,356 840,200" marker-end="url(#enc3-pub)"></polyline>
+<text class="al pub" x="834" y="350" text-anchor="end">aad (absent: empty)</text>
+<polyline class="ln out" points="870,72 920,72" marker-end="url(#enc3-out)"></polyline>
+<rect class="box chip out " x="920" y="50" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="69" text-anchor="middle">ciphertext</text>
+<text class="bs" x="1014" y="84" text-anchor="middle">base64(C), |msg| B</text>
+<polyline class="ln out" points="870,128 920,128" marker-end="url(#enc3-out)"></polyline>
+<rect class="box chip out " x="920" y="106" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="125" text-anchor="middle">iv</text>
+<text class="bs" x="1014" y="140" text-anchor="middle">base64(N), 12 B</text>
+<polyline class="ln out" points="870,184 920,184" marker-end="url(#enc3-out)"></polyline>
+<rect class="box chip out " x="920" y="162" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="181" text-anchor="middle">tag</text>
+<text class="bs" x="1014" y="196" text-anchor="middle">base64(T), 16 B</text>
+</svg>

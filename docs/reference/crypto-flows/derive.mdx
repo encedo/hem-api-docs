@@ -1,0 +1,115 @@
+---
+title: "Derive a key"
+description: "Crypto flows of Derive: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigDerive1 from './figures/fig-derive-1.svg';
+import FigDerive2 from './figures/fig-derive-2.svg';
+import FigDerive3 from './figures/fig-derive-3.svg';
+import FigDerive4 from './figures/fig-derive-4.svg';
+
+<AnnexLegend />
+
+## Derive {/* #annex-derive */}
+
+A new key made inside the HEM and stored there: from an ECDH secret (DERIVE-1 … 3) or from a stored HMAC key (DERIVE-4). The hash is always SHA-512 and the info is a label fixed by the firmware, `encedo-derive:v1:<type in lowercase>`; the caller sets only the salt.
+
+Endpoint: [`POST /api/keymgmt/derive`](../api-reference/key-management/derive-a-key.mdx#postKeymgmtDerive)
+
+### DERIVE-1. ECDH into a NIST or secp256k1 key {/* #fig-derive-1 */}
+
+A new private key on P-256, P-384, P-521 or secp256k1, made from the ECDH secret and stored in the HEM. The 8 extra bytes keep the bias of the reduction below 2<sup>−64</sup>; the result is always in [1, n − 1].
+
+<AnnexFigure svg={FigDerive1} caption={"Derive over ECDH into a NIST or secp256k1 key: Z is the IKM of HKDF-SHA512 with the info encedo-derive:v1:<type>, L = curve size + 8, reduced to d in [1, n-1]; only Q and the KID leave."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: stored private ECDH key (SECP\*, `CURVE25519`, `CURVE448`, or `ED25519` with `ECDH` as in [ECDH-5](./ecdh.mdx#fig-ecdh-5)); 32 hex; not found or another key (also an `HPKE`-only key or an imported public key) → 406; no `keymgmt:use:<kid>` scope needed |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of (both sent → 400; neither selects the HMAC parent of [DERIVE-4](#fig-derive-4)); formats as in [ECDH-1](./ecdh.mdx#fig-ecdh-1); a `pubkey` of the wrong length or not a valid point, or an `ext_kid` that is not found, on another curve or without `ECDH` → 406 |
+| `type` | `SECP256R1` → info `encedo-derive:v1:secp256r1`, L = 40; `SECP384R1` → `encedo-derive:v1:secp384r1`, L = 56; `SECP521R1` → `encedo-derive:v1:secp521r1`, L = 74; `SECP256K1` → `encedo-derive:v1:secp256k1`, L = 40 |
+| `mode` | flags of the new key: `ECDH`, `ExDSA` or `ECDH,ExDSA`; `ECDH_RAW` → `ECDH,ECDH_RAW`, `ECDH_RAW,ExDSA` → `ECDH,ECDH_RAW,ExDSA` (raw Z allowed in [ECDH-1](./ecdh.mdx#fig-ecdh-1)); absent = no flag; `HPKE` alone for P-256 / P-384 / P-521 (an HPKE-only key; secp256k1 → 400); another value → 400 |
+| `return_pubkey` | `true`: Q in the reply |
+| `hkdf_salt` | salt, base64 of 1..128 B, empty string → 400; absent = no salt (64 zero bytes, RFC 5869 for SHA-512) |
+| `label` | stored label, 1..64 printable ASCII |
+| `descr` | stored description, base64, 1..128 B, optional; empty string, bad base64 or decoding to a value starting with the reserved `EXTAID` → 400; a non-string value is ignored |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(Q, compressed SEC 1)[0..15], 32 hex |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from storage: unix times, flags + type name (no `ATT`), label, description |
+| `pubkey` | Q, compressed SEC 1: 33 / 49 / 67 / 33 B; only with `return_pubkey: true` |
+
+**Leaves: Q, the KID. Stays: d<sub>A</sub>, Z, OKM, d.**
+
+The same parent, peer, salt and type always give the same key, so whoever holds the same input keying material (the other party of the ECDH, or a holder of the HMAC parent secret, for example one derived with [DERIVE-3](#fig-derive-3)) can reproduce it outside the HEM and compare the public key. Deriving the same key twice → 409 (same KID). The `encedo-` prefix is reserved: no caller info in any endpoint may start with it, so a caller can never ask for a value equal to a key the HEM derives. `v1` is bumped if the derive algorithm changes.
+
+### DERIVE-2. ECDH into an X25519, X448, Ed25519 or Ed448 key {/* #fig-derive-2 */}
+
+A new Montgomery or Edwards key from the ECDH secret. The OKM is the private key (X25519 / X448, clamped when used, RFC 7748) or the seed (Ed25519 / Ed448, RFC 8032) without any change.
+
+<AnnexFigure svg={FigDerive2} caption={"Derive over ECDH into a Montgomery or Edwards key: the HKDF-SHA512 output with the info encedo-derive:v1:<type> is the private key or seed as is; only the public key and the KID leave."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: stored private ECDH key, as in [DERIVE-1](#fig-derive-1) |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [DERIVE-1](#fig-derive-1) (both sent → 400) |
+| `type` | `CURVE25519` → `encedo-derive:v1:curve25519`, L = 32; `CURVE448` → `encedo-derive:v1:curve448`, L = 56; `ED25519` → `encedo-derive:v1:ed25519`, L = 32; `ED448` → `encedo-derive:v1:ed448`, L = 57 |
+| `mode` | `CURVE25519` / `CURVE448`: `ECDH` always; `ECDH_RAW` or `ECDH_RAW,ExDSA` → `ECDH,ECDH_RAW`; `HPKE` → `HPKE` only (no `ECDH`); the other listed values (`ExDSA`, `ECDH,ExDSA`) give `ECDH`. `ED25519`: `ExDSA` always; any mode containing `ECDH` adds `ECDH` (use as in [ECDH-5](./ecdh.mdx#fig-ecdh-5)), `ECDH_RAW` / `ECDH_RAW,ExDSA` add `ECDH,ECDH_RAW`. `ED448`: `ExDSA`, `mode` ignored. `HPKE` on an Edwards target → 400; a value outside the list → 400 |
+| `return_pubkey` | `true`: Q in the reply |
+| `hkdf_salt` | salt, base64 of 1..128 B, empty string → 400; absent = no salt (64 zero bytes, RFC 5869 for SHA-512) |
+| `label` | stored label, 1..64 printable ASCII |
+| `descr` | stored description, base64, 1..128 B, optional; empty string, bad base64 or decoding to a value starting with the reserved `EXTAID` → 400; a non-string value is ignored |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(Q)[0..15], 32 hex |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from storage: unix times, flags + type name (no `ATT`), label, description |
+| `pubkey` | Q raw: X25519 32 B, X448 56 B, Ed25519 32 B, Ed448 57 B; only with `return_pubkey: true` |
+
+**Leaves: Q, the KID. Stays: d<sub>A</sub>, Z, OKM (= the new private key or seed).**
+
+### DERIVE-3. ECDH into a symmetric key {/* #fig-derive-3 */}
+
+A new HMAC key, HOTP / TOTP seed or AES key from the ECDH secret. The holder of the other private key computes the same Z and therefore the same key, for example the enrolling host for an OTP seed used by [`hmac/otp`](./hmac-otp.mdx#annex-otp).
+
+<AnnexFigure svg={FigDerive3} caption={"Derive over ECDH into a symmetric key (HMAC, OTP seed, AES): the HKDF-SHA512 output with the info encedo-derive:v1:<type> is the key; only the KID and the metadata leave."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: stored private ECDH key, as in [DERIVE-1](#fig-derive-1) |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, exactly one of, as in [DERIVE-1](#fig-derive-1) (both sent → 400) |
+| `type` | `SHA2-256` / `SHA2-384` / `SHA2-512` → `encedo-derive:v1:sha2-256` / `sha2-384` / `sha2-512`, L = 32 / 48 / 64; `SHA3-256` / `SHA3-384` / `SHA3-512` → `encedo-derive:v1:sha3-256` / `sha3-384` / `sha3-512`, L = 32 / 48 / 64; `SHA1` → `encedo-derive:v1:sha1`, L = 20; `AES128` / `AES192` / `AES256` → `encedo-derive:v1:aes128` / `aes192` / `aes256`, L = 16 / 24 / 32 |
+| `mode`, `return_pubkey` | ignored (no flags, no public key); `mode` `HPKE` or a value outside the list → 400 |
+| `hkdf_salt` | salt, base64 of 1..128 B, empty string → 400; absent = no salt (64 zero bytes, RFC 5869 for SHA-512) |
+| `label` | stored label, 1..64 printable ASCII |
+| `descr` | stored description, base64, 1..128 B, optional; empty string, bad base64 or decoding to a value starting with the reserved `EXTAID` → 400; a non-string value is ignored |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(K<sub>new</sub>)[0..15], 32 hex |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from storage: unix times, flags + type name (no `ATT`), label, description |
+| `pubkey` | not present |
+
+**Leaves: the KID (a SHA-1 of the new key, truncated) and the metadata. Stays: d<sub>A</sub>, Z, K<sub>new</sub>.**
+
+### DERIVE-4. Key hierarchy from a stored HMAC key {/* #fig-derive-4 */}
+
+No ECDH: the stored HMAC key is the parent. The child key is a deterministic function of K<sub>P</sub>, `hkdf_salt` and `type`, so one stored secret can carry a key hierarchy (per device, tenant or period, chosen by `hkdf_salt`).
+
+<AnnexFigure svg={FigDerive4} caption={"Derive from a stored HMAC key: with no peer the HMAC key K_P is the IKM of HKDF-SHA512 with the info encedo-derive:v1:<type>; the rest is as in DERIVE-1 to DERIVE-3."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K<sub>P</sub>: a stored HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key (not found, SHA3, `SHA1` or any other key → 406); 32 hex |
+| `pubkey`, `ext_kid` | both absent; this selects the HMAC parent (both present → 400) |
+| `type` | any derive target; info and L as in [DERIVE-1](#fig-derive-1), [DERIVE-2](#fig-derive-2), [DERIVE-3](#fig-derive-3) |
+| `mode`, `return_pubkey` | as in DERIVE-1 … 3 for the chosen type |
+| `hkdf_salt` | salt, base64 of 1..128 B, empty string → 400; absent = no salt (64 zero bytes, RFC 5869 for SHA-512) |
+| `label` | stored label, 1..64 printable ASCII |
+| `descr` | stored description, base64, 1..128 B, optional; empty string, bad base64 or decoding to a value starting with the reserved `EXTAID` → 400; a non-string value is ignored |
+
+| Response field | Value |
+|---|---|
+| `kid`, metadata, `pubkey` | as in [DERIVE-1](#fig-derive-1) … [DERIVE-3](#fig-derive-3) for the chosen type |
+
+**Leaves: as in DERIVE-1 … 3. Stays: K<sub>P</sub>, OKM, the new key.**

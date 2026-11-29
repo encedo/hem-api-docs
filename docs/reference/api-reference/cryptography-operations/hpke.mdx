@@ -1,0 +1,531 @@
+---
+title: "HPKE"
+description: "Encrypts a message to a public key and opens it with a private key held in the device, with HPKE (RFC 9180) Base mode and classical (DHKEM), ML-KEM and X-Wing suites."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+`<KID>` is the Key ID sent in `kid`; for the X-Wing suite the token needs `keymgmt:use:<EXT_KID>` for `ext_kid` too
+(scope array). Each value must match exactly (case-sensitive, as sent; only the first 8 values of an array count). A
+seal to a recipient outside the device (`pubkey` + `kem`) uses no stored key and needs no scope: any valid token is
+enough. A master token (role `M`) is refused in every case.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+All binary fields are strict base64 (RFC 4648 §4, `+/` alphabet with `=` padding, no whitespace, never base64url).
+See [Encoding](../../../preliminary/protocol.md#encoding).
+:::
+
+:::note New in 1.3
+HPKE is new since 1.2.2.
+:::
+
+HPKE (Hybrid Public Key Encryption, RFC 9180) encrypts a message to a recipient's public key: a KEM gives a fresh
+shared secret, the HPKE key schedule turns it into an AEAD key and nonce, and the AEAD encrypts the message. The
+sender sends two values to the recipient: `enc` (the encapsulated key) and `ct` (the ciphertext with its tag). The
+device implements **Base mode** (mode_base 0x00) **single shot**: one message per context, sequence number 0. The PSK,
+Auth and AuthPSK modes are not available. The result interoperates with any RFC 9180 implementation of the same suite,
+for example OpenSSL 3.2+ (`OSSL_HPKE_*`), BoringSSL, Bouncy Castle, `pyhpke`, `hpke-js` or the Rust `hpke` crates
+(ML-KEM and X-Wing suites where the library has them).
+
+Typical uses:
+
+- **Receive secrets** (the device is the recipient): create a key pair with the mode `HPKE`, publish its public key,
+  let the senders seal with any HPKE library, and [open](#postCryptoHpkeOpen) in the device. The private key and
+  every shared secret stay in the device; only the plaintext is returned.
+- **Send secrets** (the device is the sender): [seal](#postCryptoHpkeSeal) to a public key given in the request
+  (`pubkey` + `kem`) or stored with [`POST /api/keymgmt/import`](../key-management/import-a-key.mdx#postKeymgmtImport).
+
+`msg` is limited to 2048 bytes. For larger data, seal a random data key (for example 32 bytes from
+[`GET /api/crypto/random`](random.mdx#getCryptoRandom)) and encrypt the data with it.
+
+#### Suites
+
+The KEM follows from the recipient key (or from `kem` with a `pubkey`); `kdf` and `aead` default to the values of the
+KEM (the MLS cipher suites of RFC 9420 where MLS has one) and may be chosen freely. The `suite` of the reply carries
+the IANA ids as `kem-kdf-aead` in hex.
+
+| KEM (`kem`) | IANA id | Recipient key (`kid`) | Public key (`pubkey`, Npk) | `enc` (Nenc) | Default KDF / AEAD |
+|---|---|---|---|---|---|
+| DHKEM-P256 | 0x0010 | `SECP256R1` | 65 bytes uncompressed (or 33 compressed) | 65 bytes | HKDF-SHA256 / AES128-GCM |
+| DHKEM-P384 | 0x0011 | `SECP384R1` | 97 bytes (or 49 compressed) | 97 bytes | HKDF-SHA384 / AES256-GCM |
+| DHKEM-P521 | 0x0012 | `SECP521R1` | 133 bytes (or 67 compressed) | 133 bytes | HKDF-SHA512 / AES256-GCM |
+| DHKEM-X25519 | 0x0020 | `CURVE25519` | 32 bytes | 32 bytes | HKDF-SHA256 / AES128-GCM |
+| DHKEM-X448 | 0x0021 | `CURVE448` | 56 bytes | 56 bytes | HKDF-SHA512 / AES256-GCM |
+| MLKEM512 | 0x0040 | `MLKEM512` | 800 bytes | 768 bytes | HKDF-SHA256 / AES128-GCM |
+| MLKEM768 | 0x0041 | `MLKEM768` | 1184 bytes | 1088 bytes | HKDF-SHA256 / AES256-GCM |
+| MLKEM1024 | 0x0042 | `MLKEM1024` | 1568 bytes | 1568 bytes | HKDF-SHA512 / AES256-GCM |
+| X-Wing | 0x647A | `kid` `MLKEM768` + `ext_kid` `CURVE25519` | 1216 bytes (pk<sub>M</sub> ‖ pk<sub>X</sub>) | 1120 bytes (ct<sub>M</sub> ‖ ct<sub>X</sub>) | HKDF-SHA256 / AES256-GCM |
+
+The ML-KEM suites follow draft-connolly-cfrg-hpke-mlkem, X-Wing draft-connolly-cfrg-xwing-kem. For a DHKEM the
+shared secret is ExtractAndExpand(DH, `enc` ‖ pk<sub>R</sub>) with the KEM's own hash; ML-KEM and X-Wing use the KEM
+shared secret as it is. `SECP256K1`, Ed25519 / Ed448, ML-DSA and symmetric keys are not HPKE keys (400).
+
+:::tip Public keys for other HPKE implementations
+[`GET /api/keymgmt/get/{kid}`](../key-management/get-a-public-key.mdx#getKeymgmtGetKid) returns NIST public keys as
+compressed points (33 / 49 / 67 bytes). The HPKE serialisation of RFC 9180 is the uncompressed point
+`04 ‖ X ‖ Y` (65 / 97 / 133 bytes): decompress it before you give it to an HPKE library (the device's own seal accepts
+both forms). X25519 / X448 and ML-KEM keys are used as returned. The X-Wing public key is the ML-KEM-768 `pubkey`
+followed by the X25519 `pubkey` (decoded, 1184 + 32 bytes).
+:::
+
+#### Keys and the `HPKE` flag
+
+A key pair in the device can be an HPKE recipient only when it was created (or derived) with the mode `HPKE`, see
+[Possible `mode` values](../key-management/create-a-key.mdx#possible-mode-values). Such a key has no `ECDH` flag:
+raw key agreement ([`ecdh`](ecdh.mdx#postCryptoEcdh)), [ML-KEM](post-quantum-cryptography/ml-kem.mdx) and
+[X-Wing](post-quantum-cryptography/x-wing.mdx) decapsulation and [derive](../key-management/derive-a-key.mdx#postKeymgmtDerive)
+refuse it, so the shared secrets of messages sealed to it never leave the device. A key pair without the flag is
+refused by seal and open (403), because its messages could otherwise be opened outside HPKE. A public key imported
+with `keymgmt/import` needs no flag (it can only be sealed to). For the X-Wing suite create both keys (`MLKEM768`
+and `CURVE25519`) with the mode `HPKE`.
+
+## Seal a message
+
+<Endpoint method="POST" path="/api/crypto/hpke/seal" operationId="postCryptoHpkeSeal" />
+
+Encrypts `msg` to one recipient with HPKE Base mode and returns `enc` and `ct`
+([SEAL-1](../../crypto-flows/hpke.mdx#fig-hpke-seal-1) for the DHKEM suites,
+[SEAL-2](../../crypto-flows/hpke.mdx#fig-hpke-seal-2) for ML-KEM and X-Wing). A fresh ephemeral key or KEM
+randomness from the device DRBG is used for every call. Exactly one recipient is given:
+
+- **`kid`** (and `ext_kid` for X-Wing): a key in the device. Either a public key imported with `keymgmt/import`
+  (encrypting to someone else) or a key pair with the `HPKE` flag (the device itself is the recipient, for example
+  to store a secret that only [open](#postCryptoHpkeOpen) can recover). The token needs `keymgmt:use:<kid>` (and
+  `keymgmt:use:<ext_kid>`).
+- **`pubkey` + `kem`**: a recipient outside the device, given as its HPKE serialised public key. No stored key is
+  used, so no scope is needed; a master token is still refused.
+
+Send the recipient `enc`, `ct` and whatever the protocol does not fix already: the suite, `info` and `aad`. The
+recipient must use exactly the same `kdf`, `aead`, `info` and `aad`. `info` is the HPKE key-schedule input, used as it
+is (no device-specific label: the HPKE `suite_id` separates the domains); `aad` is the associated data of the single
+AEAD message.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN; with `kid` it needs the scope `keymgmt:use:<KID>` (and `keymgmt:use:<EXT_KID>` for X-Wing) |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid` | String | Recipient key in the device, 32 hex characters (either case; the scope must use the same spelling). Type `SECP256R1`, `SECP384R1`, `SECP521R1`, `CURVE25519`, `CURVE448`, `MLKEM512`, `MLKEM768` or `MLKEM1024`; the KEM follows from it. A public key needs no flag, a key pair needs the `HPKE` flag (403). Not allowed together with `pubkey` or `kem` (400). |
+| `ext_kid` | String | X-Wing only: the `CURVE25519` key, 32 hex characters; `kid` must then be an `MLKEM768` key. Same flag rule as `kid`; needs its own scope. Without `kid` → 400. |
+| `pubkey` | String | Recipient outside the device: its HPKE serialised public key, strict base64, decoded exactly Npk of `kem` (see [Suites](#suites)): P-256 65, P-384 97, P-521 133 bytes uncompressed (or 33 / 49 / 67 compressed), X25519 32, X448 56 (little-endian), ML-KEM 800 / 1184 / 1568, X-Wing 1216 (pk<sub>M</sub> ‖ pk<sub>X</sub>). Required with `kem`. A wrong length or encoding → 400; an invalid point → 406. |
+| `kem` | String | KEM of `pubkey`, see [Possible `kem` values](#possible-kem-values). Required with `pubkey`, not allowed with `kid`. Not a string or another value → 400. |
+| `kdf` | String | HPKE KDF, see [Possible `kdf` values](#possible-kdf-values); absent = default of the KEM. Not a string or another value → 400. |
+| `aead` | String | HPKE AEAD, see [Possible `aead` values](#possible-aead-values); absent = default of the KEM. Not a string or another value → 400. |
+| `info` | String | HPKE `info` of the key schedule, strict base64, decoded 1..128 bytes; absent = empty info. An empty string, a non-string or a longer value → 400. |
+| `aad` | String | AEAD associated data, strict base64, decoded 1..256 bytes; absent = empty. An empty string, a non-string or a longer value → 400. |
+| `msg`<Req /> | String | Plaintext, strict base64, decoded 1..2048 bytes. Missing, empty, not strict base64 or longer → 400. The plaintext is wiped from the request buffer after use. |
+
+Unknown fields are ignored.
+
+#### Request examples
+
+Seal to an X25519 key pair (mode `HPKE`) in the device, with ChaCha20-Poly1305 and an `info`:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "aead": "CHACHA20-POLY1305",
+  "info": "ZW5jZWRvLWV4YW1wbGU=",
+  "msg": "SGVsbG8gSFBLRQ=="
+}
+```
+
+Seal to an X-Wing key (ML-KEM-768 + X25519 in the device), default KDF and AEAD:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "msg": "SGVsbG8gSFBLRQ=="
+}
+```
+
+Seal to an external X25519 public key:
+
+```json
+{
+  "kem": "DHKEM-X25519",
+  "pubkey": "3p7Vqxk0RmGqZ6jYv7kq6W1t6g9yV2n0bF8x4e3d2cA=",
+  "msg": "SGVsbG8gSFBLRQ=="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "mode": "base",
+  "suite": "0020-0001-0003",
+  "kem": "DHKEM-X25519",
+  "kdf": "HKDF-SHA256",
+  "aead": "CHACHA20-POLY1305",
+  "enc": "e9LffM5Ssuh9qhKYa1duEKDT0ySEnjkglBfwz0zcAww=",
+  "ct": "I4GWHSVi1EO1NCoU8Y6TBI3KAL+EDtQ1cWM="
+}
+```
+
+Send `enc` and `ct` (and the suite, `info` and `aad`) to the recipient.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` or `ext_kid` is not a string or not 32 hex characters; `ext_kid` is sent without `kid`.
+- Neither or both recipients: no `kid` and no `pubkey` / `kem`, or `kid` together with `pubkey` or `kem`.
+- Without `kid`: `kem` is missing, not a string or not one of the [listed values](#possible-kem-values); `pubkey` is
+  missing, not strict base64, empty, longer than 1568 bytes decoded or not the Npk of the KEM (for NIST curves also
+  the compressed length is accepted).
+- `kdf` or `aead` is not a string or not one of the listed values.
+- `info` (1..128 bytes), `aad` (1..256 bytes) or `msg` (1..2048 bytes, required) is not strict base64, empty or too
+  long.
+
+Rejected after the key lookup (audit result ERROR):
+
+- The stored key is not an HPKE KEM type (`SECP256K1`, Ed25519 / Ed448, ML-DSA, a symmetric key) or has no public
+  part.
+- X-Wing: `kid` is not an `MLKEM768` key or `ext_kid` not a `CURVE25519` key.
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- With `kid`: the token has no scope value equal to `keymgmt:use:<kid>` (or `keymgmt:use:<ext_kid>` for X-Wing),
+  or it is a master token (role `M`). Audit `LOG_TYPE_FAILED_SCOPE_CHECK` with the required scope.
+- With `pubkey`: the token is a master token (role `M`). Audit `LOG_TYPE_FAILED_SCOPE_CHECK` with the data
+  `hpke/seal`.
+- The stored recipient is a key pair without the `HPKE` flag (create it with the mode `HPKE`). Audit
+  `LOG_TYPE_CRYPTO_HPKE_SEAL` FAILED.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with the `kid` or the `ext_kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The encapsulation or the key schedule failed: `pubkey` is not a valid curve point, an X25519 / X448 low-order key
+  (all-zero shared secret), or an ML-KEM public key that does not decode.
+- Out of memory for the X25519 ephemeral or peer key objects (DHKEM-X25519 and the X25519 half of X-Wing).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when a key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the output buffer, the key objects (other than the X25519 ones, which give 406), the AES context
+  or the reply.
+- The DRBG could not be initialised.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON) → `kid` if present (400 format, 403 scope / role) → `ext_kid` when `kid` passed (400 format, 403
+scope) → 400 (`ext_kid` without `kid`) → 403 (no `kid`: role `M`) → 400 (`kid` with `pubkey` / `kem`; without `kid`:
+`kem`, `pubkey`) → 400 (`kdf`, `aead`, `info`, `aad`, `msg`) → 500 (output buffer) → key lookup (404 / 409) → 400
+(key type) / 403 (`HPKE` flag) → 400 (X-Wing key types) → 406 (encapsulation) → 200.
+
+</details>
+
+#### Possible `kem` values
+
+| Value | Description |
+|---|---|
+| DHKEM-P256 | DHKEM(P-256, HKDF-SHA256), IANA 0x0010 |
+| DHKEM-P384 | DHKEM(P-384, HKDF-SHA384), IANA 0x0011 |
+| DHKEM-P521 | DHKEM(P-521, HKDF-SHA512), IANA 0x0012 |
+| DHKEM-X25519 | DHKEM(X25519, HKDF-SHA256), IANA 0x0020 |
+| DHKEM-X448 | DHKEM(X448, HKDF-SHA512), IANA 0x0021 |
+| MLKEM512 | ML-KEM-512, IANA 0x0040 |
+| MLKEM768 | ML-KEM-768, IANA 0x0041 |
+| MLKEM1024 | ML-KEM-1024, IANA 0x0042 |
+| X-Wing | X-Wing (ML-KEM-768 + X25519), IANA 0x647A |
+
+Names are case-sensitive. The same names are returned in `kem` of the reply.
+
+#### Possible `kdf` values
+
+| Value | Description |
+|---|---|
+| HKDF-SHA256 | HKDF with SHA-256, IANA 0x0001 |
+| HKDF-SHA384 | HKDF with SHA-384, IANA 0x0002 |
+| HKDF-SHA512 | HKDF with SHA-512, IANA 0x0003 |
+
+#### Possible `aead` values
+
+| Value | Description |
+|---|---|
+| AES128-GCM | AES-128-GCM, IANA 0x0001 |
+| AES256-GCM | AES-256-GCM, IANA 0x0002 |
+| CHACHA20-POLY1305 | ChaCha20-Poly1305, IANA 0x0003 |
+
+The export-only AEAD (0xFFFF) is not accepted.
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `mode` | String | Always `base`. |
+| `suite` | String | IANA ids `kem-kdf-aead`, 4 lowercase hex digits each, e.g. `0020-0001-0003`, X-Wing `647a-0001-0002`. |
+| `kem` | String | KEM used (from the key type or `kem`). |
+| `kdf` | String | KDF used (the default resolved). |
+| `aead` | String | AEAD used (the default resolved). |
+| `enc` | String | Encapsulated key, base64, Nenc of the KEM: 65 / 97 / 133 / 32 / 56 bytes (DHKEM), 768 / 1088 / 1568 bytes (ML-KEM), 1120 bytes (X-Wing). |
+| `ct` | String | AEAD ciphertext followed by the 16-byte tag, base64; decoded length = length of `msg` + 16. |
+
+:::note Changed in 1.3.1
+- A master token (role `M`) is refused also for a seal to a `pubkey` (403; 1.3.0: allowed).
+- Out of memory with DHKEM-X448 is answered with 500 (1.3.0: 406).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_HPKE_SEAL | LOG_RESULT_OK | 200; data: the `kid` (empty for a `pubkey` recipient) |
+| LOG_TYPE_CRYPTO_HPKE_SEAL | LOG_RESULT_FAILED | 403 (`HPKE` flag), 404, 406, 409 (key storage), 500 after the operation started |
+| LOG_TYPE_CRYPTO_HPKE_SEAL | LOG_RESULT_ERROR | 400, before or after the key lookup |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 scope / role; data: the required scope, or `hpke/seal` for a master token with a `pubkey` recipient |
+
+A 500 for the output buffer (before the operation) is not logged; a 500 while building the reply comes after the `OK`
+entry. 401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [SEAL-1. DHKEM (P-256 / P-384 / P-521, X25519, X448)](../../crypto-flows/hpke.mdx#fig-hpke-seal-1)
+- [SEAL-2. ML-KEM, X-Wing](../../crypto-flows/hpke.mdx#fig-hpke-seal-2)
+
+## Open a message
+
+<Endpoint method="POST" path="/api/crypto/hpke/open" operationId="postCryptoHpkeOpen" />
+
+Opens a message sealed in HPKE Base mode (single shot) to a key pair of the device, by [seal](#postCryptoHpkeSeal)
+or by any RFC 9180 implementation with the same suite, and returns the plaintext
+([OPEN-1](../../crypto-flows/hpke.mdx#fig-hpke-open-1) for the DHKEM suites,
+[OPEN-2](../../crypto-flows/hpke.mdx#fig-hpke-open-2) for ML-KEM and X-Wing). The KEM follows from the type of `kid`
+(X-Wing when `ext_kid` is sent). `kdf`, `aead`, `info` and `aad` must be the values used to seal; any difference ends
+in a failed tag check (406).
+
+`kid` (and `ext_kid` for X-Wing: `kid` `MLKEM768` + `ext_kid` `CURVE25519`) must be private keys with the `HPKE`
+flag; a key pair without the flag is refused with 403, a public key or a type that is no HPKE KEM with 400.
+`pubkey` and `kem` are not used here.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` (and `keymgmt:use:<EXT_KID>` for X-Wing) |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Recipient private key with the `HPKE` flag, 32 hex characters (either case; the scope must use the same spelling); the KEM follows from its type (see [Suites](#suites)). |
+| `ext_kid` | String | X-Wing only: the `CURVE25519` private key with the `HPKE` flag, 32 hex characters; `kid` must then be `MLKEM768`. Needs its own scope. |
+| `kdf` | String | As sealed, see [Possible `kdf` values](#possible-kdf-values); absent = default of the KEM. Not a string or another value → 400. |
+| `aead` | String | As sealed, see [Possible `aead` values](#possible-aead-values); absent = default of the KEM. Not a string or another value → 400. |
+| `info` | String | As sealed, strict base64, decoded 1..128 bytes; absent = empty info. An empty string → 400. |
+| `aad` | String | As sealed, strict base64, decoded 1..256 bytes; absent = empty. An empty string → 400. |
+| `enc`<Req /> | String | Encapsulated key from the sender, strict base64, decoded exactly Nenc of the key's KEM: 65 / 97 / 133 / 32 / 56 bytes (DHKEM, NIST points uncompressed), 768 / 1088 / 1568 bytes (ML-KEM), 1120 bytes (X-Wing). Otherwise → 400. |
+| `ct`<Req /> | String | Ciphertext followed by the 16-byte tag, strict base64, decoded 17..2064 bytes. Otherwise → 400. |
+
+Unknown fields are ignored.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "aead": "CHACHA20-POLY1305",
+  "info": "ZW5jZWRvLWV4YW1wbGU=",
+  "enc": "e9LffM5Ssuh9qhKYa1duEKDT0ySEnjkglBfwz0zcAww=",
+  "ct": "I4GWHSVi1EO1NCoU8Y6TBI3KAL+EDtQ1cWM="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "mode": "base",
+  "suite": "0020-0001-0003",
+  "kem": "DHKEM-X25519",
+  "kdf": "HKDF-SHA256",
+  "aead": "CHACHA20-POLY1305",
+  "plaintext": "SGVsbG8gSFBLRQ=="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the operation (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters; `ext_kid` is not a string or not 32 hex characters.
+- `kdf` or `aead` is not a string or not one of the listed values ([`kdf`](#possible-kdf-values),
+  [`aead`](#possible-aead-values)).
+- `info` (1..128 bytes) or `aad` (1..256 bytes) is not a string, not strict base64, empty or too long.
+- `enc` is missing, not strict base64, empty or longer than 1568 bytes decoded; `ct` is missing, not strict base64,
+  not longer than 16 bytes or longer than 2064 bytes decoded.
+
+Rejected after the key lookup (audit result ERROR):
+
+- The key is a public key only, or its type is no HPKE KEM.
+- X-Wing: `kid` is not an `MLKEM768` key or `ext_kid` not a `CURVE25519` key.
+- The decoded length of `enc` is not the Nenc of the key's KEM.
+
+Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (or `keymgmt:use:<ext_kid>` when `ext_kid` is sent), or
+  it is a master token (role `M`). Audit `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- The key is a private key without the `HPKE` flag. Audit `LOG_TYPE_CRYPTO_HPKE_OPEN` FAILED.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with the `kid` or the `ext_kid`, or its record cannot be read from the key storage.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Authentication failed: the tag does not match because `ct`, `info`, `aad`, `kdf` / `aead` or the key differ from
+  the sealing side.
+- DHKEM: `enc` is not a valid point or is a low-order point. ML-KEM and X-Wing use implicit rejection, so a changed
+  `enc` shows up as a tag failure.
+- Out of memory for the X25519 peer key object (DHKEM-X25519, the X25519 half of X-Wing); for DHKEM-P256 / -P384 /
+  -P521 the random generator for the blinding could not be initialised.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when a key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the plaintext buffer, the key objects (other than the X25519 peer key, which gives 406), the AES
+  context or the reply.
+- The reply could not be encoded (base64 / JSON).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON) → `kid` (400 format, 403 scope / role) → `ext_kid` if present and `kid` passed (400 format, 403
+scope) → 400 (`kid` missing; `kdf`, `aead`, `info`, `aad`, `enc`, `ct`) → 500 (plaintext buffer) → key lookup (404 /
+409) → 400 (key type) / 403 (`HPKE` flag) → 400 (X-Wing key types) → 400 (`enc` length) → 406 (decapsulation, AEAD
+open) → 200.
+
+Without `kid` the answer is 400, also for an `ext_kid` the token has no scope for.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `mode` | String | Always `base`. |
+| `suite` | String | IANA ids `kem-kdf-aead` in hex, as in [seal](#response-data-for-successful-operation). |
+| `kem` | String | KEM of the key. |
+| `kdf` | String | KDF used (the default resolved). |
+| `aead` | String | AEAD used (the default resolved). |
+| `plaintext` | String | The opened message, base64; decoded length = length of `ct` − 16. Wiped from the device buffers after the reply. |
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_HPKE_OPEN | LOG_RESULT_OK | 200; data: the `kid` |
+| LOG_TYPE_CRYPTO_HPKE_OPEN | LOG_RESULT_FAILED | 403 (`HPKE` flag), 404, 406, 409 (key storage), 500 after the operation started |
+| LOG_TYPE_CRYPTO_HPKE_OPEN | LOG_RESULT_ERROR | 400, before or after the key lookup |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 scope / role; data: the required scope |
+
+A 500 for the plaintext buffer (before the operation) is not logged; a 500 while building the reply comes after the
+`OK` entry. 401, 418 and the device-state 409 are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [OPEN-1. DHKEM](../../crypto-flows/hpke.mdx#fig-hpke-open-1)
+- [OPEN-2. ML-KEM, X-Wing](../../crypto-flows/hpke.mdx#fig-hpke-open-2)

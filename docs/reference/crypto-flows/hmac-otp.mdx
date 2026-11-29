@@ -1,0 +1,199 @@
+---
+title: "HMAC and OTP"
+description: "Crypto flows of HMAC hash, HMAC verify, OTP: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigHmacHash1 from './figures/fig-hmac-hash-1.svg';
+import FigHmacHash2 from './figures/fig-hmac-hash-2.svg';
+import FigHmacVerify1 from './figures/fig-hmac-verify-1.svg';
+import FigHmacVerify2 from './figures/fig-hmac-verify-2.svg';
+import FigOtp1 from './figures/fig-otp-1.svg';
+import FigOtp2 from './figures/fig-otp-2.svg';
+import FigOtp3 from './figures/fig-otp-3.svg';
+import FigOtp4 from './figures/fig-otp-4.svg';
+
+<AnnexLegend />
+
+## HMAC hash {/* #annex-hmac-hash */}
+
+HMAC of a message with a stored HMAC key (HMAC-1) or with the ECDH shared secret (HMAC-2). Access: token scope exactly `keymgmt:use:<kid>`, role `M` refused, TLS.
+
+Endpoint: [`POST /api/crypto/hmac/hash`](../api-reference/cryptography-operations/hmac.mdx#postCryptoHmacHash)
+
+### HMAC-1. Stored HMAC key {/* #fig-hmac-hash-1 */}
+
+Key mode 0 (neither `ext_kid` nor `pubkey` sent). The hash is fixed by the key type, so one key always gives the same MAC algorithm. Every failure of the operation is 406 on this endpoint: `kid` not found or the repository not ready, a key that is not an HMAC key (asymmetric, AES, `SHA1`), a library error.
+
+<AnnexFigure svg={FigHmacHash1} caption={"HMAC with a stored key: mac = HMAC-H(K, msg), H from the key type."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored HMAC `SHA2-256/384/512` or `SHA3-256/384/512` key; H = the hash of its type; 32 hex; another key (`SHA1` OTP seed, AES, asymmetric) → 406 |
+| `alg` | optional; checked (`SHA2-256/384/512`, `SHA3-256/384/512`, else 400) but not used: H comes from the key type |
+| `msg` | message, 1..2048 B |
+
+| Response field | Value |
+|---|---|
+| `mac` | HMAC-H(K, msg), HashLen: 32 / 48 / 64 B |
+
+**Leaves: the MAC. Stays: K.**
+
+### HMAC-2. HMAC keyed with the ECDH secret (modes 1 and 2) {/* #fig-hmac-hash-2 */}
+
+Both sides can compute the MAC from their own private key and the other public key. The key is Z itself (zero-padded or hashed by HMAC as RFC 2104 requires), not a KDF output. An Ed25519 `kid` with the `ECDH` flag is used as X25519, as in [ECDH-5](./ecdh.mdx#fig-ecdh-5). Every failure of the operation is 406 on this endpoint: `alg` missing, `kid` not found or not an ECDH private key, the repository not ready, `ext_kid` not found, without `ECDH` or on another curve, a `pubkey` of the wrong length or not a valid point, an ECDH error.
+
+<AnnexFigure svg={FigHmacHash2} caption={"HMAC over ECDH: the raw shared secret Z is the HMAC key, H from alg."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: stored ECDH private key (P-256, P-384, P-521, secp256k1, X25519, X448, or Ed25519 with `ECDH`); 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [ECDH-1](./ecdh.mdx#fig-ecdh-1): `ext_kid` selects mode 1 (a stored key with the `ECDH` flag on the curve of `kid`), `pubkey` mode 2 (raw peer key: 33 / 49 / 67 B compressed point, X25519 32 B, X448 56 B); both sent: `ext_kid` is used, `pubkey` is still validated |
+| `alg` | H, required in modes 1 / 2 (missing → 406): `SHA2-256/384/512`, `SHA3-256/384/512` |
+| `msg` | message, 1..2048 B |
+
+| Response field | Value |
+|---|---|
+| `mac` | HMAC-H(Z, msg), HashLen: 32 / 48 / 64 B |
+
+**Leaves: the MAC. Stays: d<sub>A</sub>, Z.**
+
+## HMAC verify {/* #annex-hmac-verify */}
+
+Constant-time HMAC check with the same key modes as HMAC hash. Access: token scope exactly `keymgmt:use:<kid>`, role `M` refused, TLS.
+
+Endpoint: [`POST /api/crypto/hmac/verify`](../api-reference/cryptography-operations/hmac.mdx#postCryptoHmacVerify)
+
+### HMACV-1. Stored HMAC key {/* #fig-hmac-verify-1 */}
+
+Inverse of [HMAC-1](#fig-hmac-hash-1). A wrong MAC is not an error: the reply is 200 with `verified: false`. `kid` not found, the repository not ready, or a symmetric key that is not an HMAC key (AES, `SHA1`) gives 404; an asymmetric `kid` gives `verified: false`.
+
+<AnnexFigure svg={FigHmacVerify1} caption={"HMAC verify with a stored key: the HEM recomputes the MAC and compares it in constant time; the result is verified true or false."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored HMAC `SHA2-256/384/512` or `SHA3-256/384/512` key; H = the hash of its type; 32 hex |
+| `alg` | optional; checked (`SHA2-256/384/512`, `SHA3-256/384/512`, else 400) but not used: H comes from the key type |
+| `msg` | message, 1..2048 B |
+| `mac` | MAC to check, 1..68 B (longer → 400); a length other than HashLen → `false` |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` when equal |
+
+**Leaves: one bit. Stays: K, the recomputed MAC.**
+
+### HMACV-2. HMAC keyed with the ECDH secret (modes 1 and 2) {/* #fig-hmac-verify-2 */}
+
+Inverse of [HMAC-2](#fig-hmac-hash-2). In these modes no key or ECDH failure is an HTTP error: `alg` missing, `kid` / `ext_kid` not found, the repository not ready, a wrong key type, curve or point all give `verified: false`.
+
+<AnnexFigure svg={FigHmacVerify2} caption={"HMAC verify over ECDH: the raw Z is the HMAC key, the MAC is recomputed and compared in constant time."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d<sub>A</sub>: stored ECDH private key (P-256, P-384, P-521, secp256k1, X25519, X448, or Ed25519 with `ECDH`); 32 hex |
+| `pubkey` \| `ext_kid` | Q<sub>B</sub>, at least one of, as in [HMAC-2](#fig-hmac-hash-2); both sent: `ext_kid` is used, `pubkey` is still validated |
+| `alg` | H, required in modes 1 / 2 (missing → `false`): `SHA2-256/384/512`, `SHA3-256/384/512` |
+| `msg` | message, 1..2048 B |
+| `mac` | MAC to check, 1..68 B (longer → 400); a length other than HashLen → `false` |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` when equal; `false` also on any ECDH or key error |
+
+**Leaves: one bit. Stays: d<sub>A</sub>, Z.**
+
+## OTP {/* #annex-otp */}
+
+HOTP (RFC 4226) and TOTP (RFC 6238) on a stored `SHA1` seed: without `code` the HEM computes a code, with `code` it verifies it in a window. `kid` not found → 404; a key that is not a `SHA1` key → 400 (after the lookup). The fields valid for the other mode are refused: `period` / `time` with `HOTP`, `counter` with `TOTP`, `window` without `code` → 400. Access: token scope exactly `keymgmt:use:<kid>`, role `M` refused, TLS.
+
+Endpoint: [`POST /api/crypto/hmac/otp`](../api-reference/cryptography-operations/otp.mdx#postCryptoHmacOtp)
+
+### OTP-1. TOTP, compute {/* #fig-otp-1 */}
+
+The current code for a seed that never leaves the HEM. Without `time` the device clock is used; it must be set (check-in), otherwise 409 (checked after the field validation).
+
+<AnnexFigure svg={FigOtp1} caption={"TOTP compute: T = floor(time / period), code = HOTP(K, T) with digits digits; code and step T are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored `SHA1` key, the 20 B HOTP / TOTP seed (made by `keymgmt/create`, or by `keymgmt/derive` as in [DERIVE-3](./derive.mdx#fig-derive-3) or [DERIVE-4](./derive.mdx#fig-derive-4)); 32 hex |
+| `mode` | `TOTP` |
+| `digits` | 6 or 8, default 6 (integer, a fraction → 400) |
+| `period` | time step X, 15..300 s, default 30 (integer, a fraction → 400) |
+| `time` | unix time in seconds, 0..2<sup>53</sup>−1, a fraction is truncated; absent = device clock |
+| `counter`, `window` | not allowed → 400 |
+
+| Response field | Value |
+|---|---|
+| `code` | the code, `digits` characters with leading zeros |
+| `step` | T |
+
+**Leaves: the code and T. Stays: K.**
+
+Trunc: the 4 bytes at offset (last byte of the HMAC & 0x0F), top bit cleared, as a 31-bit integer (RFC 4226 §5.3). [C]<sub>64</sub> and [T]<sub>64</sub>: 8-byte big-endian.
+
+### OTP-2. TOTP, verify {/* #fig-otp-2 */}
+
+The HEM keeps no state: the caller stores the returned `step` and refuses a step that is not larger than the last accepted one (replay check, RFC 6238 §5.2).
+
+<AnnexFigure svg={FigOtp2} caption={"TOTP verify: the code is compared in constant time with HOTP(K, t) for t = T-window (not below 0) .. T+window; the first match is returned with its step."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored `SHA1` key, the 20 B HOTP / TOTP seed (made by `keymgmt/create`, or by `keymgmt/derive` as in [DERIVE-3](./derive.mdx#fig-derive-3) or [DERIVE-4](./derive.mdx#fig-derive-4)); 32 hex |
+| `mode` | `TOTP` |
+| `digits`, `period`, `time` | as in [OTP-1](#fig-otp-1) |
+| `code` | exactly `digits` decimal digits (leading zeros kept); present = verify |
+| `window` | w, 0..10, default 1: steps max(0, T − w) .. T + w |
+| `counter` | not allowed → 400 |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` on a match |
+| `step` | the matching t; only with `verified: true` |
+
+**Leaves: one bit and t. Stays: K.**
+
+### OTP-3. HOTP, compute {/* #fig-otp-3 */}
+
+Counter-based code. The counter is kept by the caller, not by the HEM.
+
+<AnnexFigure svg={FigOtp3} caption={"HOTP compute: code = HOTP(K, counter) with digits digits; code and the counter are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored `SHA1` key, the 20 B HOTP / TOTP seed (made by `keymgmt/create`, or by `keymgmt/derive` as in [DERIVE-3](./derive.mdx#fig-derive-3) or [DERIVE-4](./derive.mdx#fig-derive-4)); 32 hex |
+| `mode` | `HOTP` |
+| `digits` | 6 or 8, default 6 |
+| `counter` | C, 0..2<sup>53</sup>−1, required (missing → 400), a fraction is truncated |
+| `period`, `time`, `window` | not allowed → 400 |
+
+| Response field | Value |
+|---|---|
+| `code` | the code, `digits` characters with leading zeros |
+| `step` | C |
+
+**Leaves: the code. Stays: K.**
+
+### OTP-4. HOTP, verify {/* #fig-otp-4 */}
+
+Look-ahead window of RFC 4226 §7.4: the caller resynchronises its counter to the returned step + 1.
+
+<AnnexFigure svg={FigOtp4} caption={"HOTP verify with look-ahead: the code is compared in constant time with HOTP(K, c) for c = counter .. counter+window."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | K: stored `SHA1` key, the 20 B HOTP / TOTP seed (made by `keymgmt/create`, or by `keymgmt/derive` as in [DERIVE-3](./derive.mdx#fig-derive-3) or [DERIVE-4](./derive.mdx#fig-derive-4)); 32 hex |
+| `mode` | `HOTP` |
+| `digits` | 6 or 8, default 6 |
+| `counter` | C, 0..2<sup>53</sup>−1, required, a fraction is truncated |
+| `code` | exactly `digits` decimal digits (leading zeros kept); present = verify |
+| `window` | w, 0..10, default 1: counters C .. C + w |
+| `period`, `time` | not allowed → 400 |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` on a match |
+| `step` | the matching c; only with `verified: true` |
+
+**Leaves: one bit and c. Stays: K.**

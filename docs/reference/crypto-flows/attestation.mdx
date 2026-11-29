@@ -1,0 +1,266 @@
+---
+title: "Attestation"
+description: "Crypto flows of Device attestation token, Attestation JWT: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigAttestGet1 from './figures/fig-attest-get-1.svg';
+import FigAttestGet2 from './figures/fig-attest-get-2.svg';
+import FigAttestGet3 from './figures/fig-attest-get-3.svg';
+import FigAttest1 from './figures/fig-attest-1.svg';
+import FigAttest2 from './figures/fig-attest-2.svg';
+import FigAttest3 from './figures/fig-attest-3.svg';
+import FigAttest4 from './figures/fig-attest-4.svg';
+import FigAttest5 from './figures/fig-attest-5.svg';
+import FigAttest6 from './figures/fig-attest-6.svg';
+import FigAttest7 from './figures/fig-attest-7.svg';
+import FigAttest8 from './figures/fig-attest-8.svg';
+import FigAttest9 from './figures/fig-attest-9.svg';
+
+<AnnexLegend />
+
+## Device attestation token {/* #annex-attest-get */}
+
+The genuine token: a short statement signed by the device key in secure element slot 0, which is the key of the device certificate. It is verified with the public key of `crt` (or of the CSR on a chip that is not provisioned). Access: when initialised, a valid token with any scope and any role; when not initialised, no token. No TLS required (plain HTTP works); not audit-logged. PPA and EPA. The figures show PPA.
+
+On EPA the token has the same format and signed data, but it is signed by the EPA attestation key (a P-256 key derived from the bootstrap `att` of `POST /api/system/config`; in RAM before the initialisation, in the key repository after it) instead of the secure element. The reply carries `crt`, the HEM attestation certificate, when the bootstrap `att.crt` matched the derived key, and otherwise the `csr` of the attestation key; never `key`. The token is verified with the public key of that certificate or CSR. Without the attestation key 409.
+
+Endpoints: [`GET /api/system/config/attestation`](../api-reference/system/attestation.mdx#getSystemConfigAttestation) (GEN-1, GEN-3) and [`GET /api/system/config/attestation/{nonce}`](../api-reference/system/attestation.mdx#getSystemConfigAttestationNonce) (GEN-2, GEN-3)
+
+### GEN-1. Provisioned, no nonce {/* #fig-attest-get-1 */}
+
+GET without a path segment. The signature covers only the timestamp string, so the token is not bound to the request: anyone who saw it can present it again, and only T (now + 60 s) tells how fresh it is. [GEN-2](#fig-attest-get-2) binds it to the caller. This nonce-less form is the one `POST /api/system/config/provisioning` expects.
+
+<AnnexFigure svg={FigAttestGet1} caption={"Genuine token without a nonce: SKID of the device key, T = now + 60, ECDSA P-256 by slot 0 over SHA-256 of the decimal T; the certificate is returned too."} />
+
+| Request field | Becomes |
+|---|---|
+| path | `GET /api/system/config/attestation`, no segment |
+
+| Response field | Value |
+|---|---|
+| `genuine` | `<SKID>.<TS>.<SIG>`: SKID = standard base64 of SHA-1(04 ‖ X ‖ Y of Q<sub>dev</sub>) (the certificate SKID), TS = standard base64 of the decimal string now + 60 (device clock, unix s), SIG = standard base64 of the raw r ‖ s (64 B) over SHA-256 of that decimal string |
+| `crt` | device certificate from the secure element, standard base64 DER |
+
+**Leaves: SKID, T, SIG, crt. Stays: d<sub>dev</sub>.**
+
+The device key never leaves the secure element; the signature nonce k is made inside the chip.
+
+### GEN-2. Provisioned, with nonce {/* #fig-attest-get-2 */}
+
+The nonce is copied as sent to the start of the token; the signature covers the whole token text before the last dot, so the token is bound to this request. `POST /api/system/config/provisioning` refuses this form (400); it needs [GEN-1](#fig-attest-get-1).
+
+<AnnexFigure svg={FigAttestGet2} caption={"Genuine token with the caller nonce: token text nonce.SKID.TS is hashed with SHA-256 and signed by slot 0; the certificate is returned too."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | the whole rest of the path after `/attestation/`: base64url without padding, 43..86 chars, 32..64 B decoded; empty, padding, `+` / `/` or any other character outside the base64url alphabet, a length of 1 mod 4, a non-canonical encoding or another decoded length → 400 |
+
+| Response field | Value |
+|---|---|
+| `genuine` | `<nonce>.<SKID>.<TS>.<SIG>`, SIG = ECDSA P-256 raw r ‖ s (64 B, standard base64) over SHA-256 of `<nonce>.<SKID>.<TS>` |
+| `crt` | as GEN-1 |
+
+**Leaves: nonce, SKID, T, SIG, crt. Stays: d<sub>dev</sub>.**
+
+### GEN-3. Not provisioned {/* #fig-attest-get-3 */}
+
+A new chip has no certificate yet: the reply carries a CSR for the factory CA and the slot 1 attestation public key instead of `crt`. The certificate signed by the CA is written once with `POST /api/system/config/provisioning` (PPA only); from then on the reply is GEN-1 / GEN-2.
+
+On EPA without a matching attestation certificate the reply carries `csr` and `genuine` only: the CSR of the EPA attestation key, subject `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`, no SAN; there is no `key`.
+
+<AnnexFigure svg={FigAttestGet3} caption={"Chip not provisioned: a CSR for the slot 0 device key, signed by slot 0, with the SHA-1 of the slot 1 attestation key in the SAN; the slot 1 public key; the genuine token as in GEN-1 or GEN-2."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | optional, as GEN-1 / GEN-2 |
+
+| Response field | Value |
+|---|---|
+| `csr` | PKCS#10 v1 (version 0) for Q<sub>dev</sub>, subject `C=UK, O=Encedo Ltd, CN=#<SE serial hex>`, SAN otherName (OID 1.3.6.1.4.1.56231.1) = SHA-1(04 ‖ X ‖ Y of Q<sub>att</sub>), subjectKeyIdentifier set; signed by slot 0 (SHA256withECDSA), standard base64 DER (not PEM) |
+| `key` | slot 1 attestation public key, SubjectPublicKeyInfo, standard base64 DER |
+| `genuine` | as GEN-1 / GEN-2 |
+
+**Leaves: CSR, Q<sub>att</sub>, genuine token. Stays: d<sub>dev</sub>.**
+
+## Attestation JWT {/* #annex-attest */}
+
+A JWT signed by the device key (secure element slot 0) that states the device, firmware and policy and, with `kid`, one stored key; with `pop_args` it adds a proof that the HEM holds that key's private part. Nine forms: no key, an asymmetric or a symmetric key without PoP, and one PoP method per key family. `include_metadata` only adds `label` and `descr` to the key claim, so it is drawn as an optional row. With a token (always after the initialisation) the body also carries `auth`, the login context of that token: `v`, `mth` and `tts` always, `iat`, `age`, `akid`, `actx` and `org` when they apply. PPA and EPA. The figures show PPA; on EPA the same JWT is signed ES256 by the EPA attestation key (derived from the bootstrap `att`; in RAM before the initialisation, in the key repository after it) instead of secure element slot 0, the header `kid` / `jwk` are those of that key, and `device.assurance` is `"soft"` (PPA: `"hard"`). Without the attestation key 409.
+
+Endpoint: [`POST /api/system/config/attestation`](../api-reference/system/attestation.mdx#postSystemConfigAttestation)
+
+PoP message (ATT-4 to ATT-9): a sequence of fields, each [len]<sub>16</sub> ‖ bytes (16-bit big-endian length); nonce decoded; the public key in the `key.pubkey.primary` form (NIST SEC1 compressed, raw for the others), except HPKE, which uses the HPKE serialized public key. One field order for all methods: P ‖ aud ‖ pubkey ‖ nonce ‖ …, where P is the method prefix `encedo-attest-pop:v1:sig`, `…:ecdh`, `…:kem` or `…:hpke` (ASCII, also length-prefixed). The verifier rebuilds the message from the request and the JWT; it checks a signature PoP with `key.pubkey.primary` and a MAC or export PoP by computing it from its own copy of the shared secret.
+
+### ATT-1. Device only (no kid) {/* #fig-attest-1 */}
+
+The only form allowed on a device that is not initialised (no token; `kid` there → 403). The JWT says which device, firmware and policy answered this nonce for this verifier.
+
+<AnnexFigure svg={FigAttest1} caption={"Attestation of the device only: nonce and aud from the request, device info, iat and jti go into the JWT body, signed ES256 by secure element slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti` (UUID v4 from the TRNG), `device`, `auth` (whenever a token was sent: its login context) |
+
+**Leaves: the JWT. Stays: d<sub>dev</sub>.**
+
+### ATT-2. Asymmetric key, no PoP {/* #fig-attest-2 */}
+
+The key claim states what the HEM stores under the KID; the key is read only to export its public part and is not used. A public-key-only import is attested this way (`properties.privatekey` false); `pop_args` for it → 400. An unknown KID, a system `GENERIC_DER` record or a public part that cannot be exported gives a token without `key` (with `pop_args`: 400).
+
+<AnnexFigure svg={FigAttest2} caption={"Attestation of an asymmetric key without proof of possession: the key record (type, modes, public key, properties) is added as the key claim."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | 32 hex chars, any stored asymmetric key; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key` |
+
+**Leaves: the JWT. Stays: d<sub>dev</sub>; the private key is not used.**
+
+### ATT-3. Symmetric key {/* #fig-attest-3 */}
+
+AES128/192/256, SHA2-\* / SHA3-\* (`HMAC`), SHA1 (`OTP`). There is no PoP for a symmetric key: `pop_args` → 400.
+
+<AnnexFigure svg={FigAttest3} caption={"Attestation of a symmetric key: the key claim has type, modes and properties, no public key; the key secret is not loaded and no PoP is possible."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | 32 hex chars, a stored AES / HMAC / OTP key; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key` (no `pubkey`, no `properties.privatekey`) |
+
+**Leaves: the JWT. Stays: d<sub>dev</sub>, K (not loaded).**
+
+### ATT-4. PoP signature, ECDSA {/* #fig-attest-4 */}
+
+SECP256R1 / SECP384R1 / SECP521R1 / SECP256K1 key with `ExDSA` and without the `HPKE` flag. The signature is a randomised ECDSA signature of the PoP message with SHA-256 (P-256, secp256k1), SHA-384 (P-384) or SHA-512 (P-521), returned as raw r ‖ s. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest4} caption={"PoP signature, ECDSA: the PoP message (prefix, aud, compressed public key, nonce) is signed with the key and added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args` | `{}` |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.signature`: raw r ‖ s (64 / 96 / 132 B), base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, d<sub>A</sub>.**
+
+### ATT-5. PoP signature, EdDSA {/* #fig-attest-5 */}
+
+ED25519 (also with the `ECDH` or `ECDH_RAW` mode) or ED448. Pure EdDSA over the PoP message. An Ed25519 key with `ECDH` also gets `pubkey.derived` (X25519); `verifier_eph_pub` on it → 400, the signature is the only PoP. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest5} caption={"PoP signature, EdDSA: the PoP message (prefix, aud, raw public key, nonce) is signed with pure Ed25519 / Ed448 and added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args` | `{}` |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.signature`: raw EdDSA, 64 / 114 B, base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, sk.**
+
+### ATT-6. PoP signature, ML-DSA {/* #fig-attest-6 */}
+
+MLDSA44 / 65 / 87 key made in the HEM (an imported ML-DSA key is public only and has no PoP). Pure ML-DSA (FIPS 204) with an empty context, hedged. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest6} caption={"PoP signature, ML-DSA: the PoP message (prefix, aud, public key, nonce) is signed with hedged pure ML-DSA and added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce` |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args` | `{}` |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.signature`: raw FIPS 204 σ (2420 / 3309 / 4627 B), base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, sk.**
+
+### ATT-7. PoP MAC, ECDH {/* #fig-attest-7 */}
+
+SECP\* key with `ECDH` (also `ECDH_RAW`; an ECDH + ExDSA key may use ATT-4 or ATT-7), CURVE25519, CURVE448, without the `HPKE` flag (such a key uses ATT-9). The verifier sends an ephemeral public key E<sub>V</sub> on the curve of the key, computes the same ss with its ephemeral private key and checks the MAC. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest7} caption={"PoP MAC, ECDH: ss = ECDH of the key with the verifier ephemeral key, HKDF-SHA256 (salt nonce, info = prefix, aud, public key) gives the MAC key, HMAC-SHA256 over info, nonce and the ephemeral key is added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce`; HKDF salt |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args.verifier_eph_pub` | E<sub>V</sub>: strict base64; SEC1 compressed 33 / 49 / 67 B (P-256 and secp256k1 / P-384 / P-521), raw 32 B X25519, 56 B X448; more than 70 B, another length for the curve or a point that does not import → 400 |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.mac`: 32 B, base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, d<sub>A</sub>, ss, k.**
+
+### ATT-8. PoP MAC, ML-KEM {/* #fig-attest-8 */}
+
+MLKEM512 / 768 / 1024 key made in the HEM, without the `HPKE` flag (such a key uses ATT-9). The verifier encapsulates to `key.pubkey.primary`, keeps ss and checks the MAC; only the holder of dk gets the same ss. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest8} caption={"PoP MAC, ML-KEM: ss = decapsulation of the verifier ciphertext, HKDF-SHA256 (salt nonce, info = prefix, aud, public key) gives the MAC key, HMAC-SHA256 over info, nonce and SHA-256 of the ciphertext is added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce`; HKDF salt |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args.ciphertext` | ct: strict base64, exactly 768 / 1088 / 1568 B for the key level; another length → 400 |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.mac`: 32 B, base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, dk, ss, k.**
+
+### ATT-9. PoP export, HPKE {/* #fig-attest-9 */}
+
+Key with the `HPKE` flag: P-256 / P-384 / P-521, X25519, X448 or ML-KEM. Export-only HPKE (RFC 9180, AEAD 0xFFFF) with the default KDF of the KEM: the verifier runs SetupBaseS(pk, info) and sends enc; only the holder of sk derives the same exporter secret. pk is the HPKE serialized public key: for the NIST curves the uncompressed 04 ‖ X ‖ Y, not the compressed `key.pubkey.primary`; for X25519, X448 and ML-KEM the raw key, the same bytes as `key.pubkey.primary`. Other `pop_args` on this key → 400, `enc` on a key without the flag → 400. The PoP needs `kid`; with `pop_args` the reply is a token with `pop` or an error.
+
+<AnnexFigure svg={FigAttest9} caption={"PoP export, HPKE: the receiver context is set up from the verifier enc with info = prefix, aud, serialized public key and nonce (export-only); its 32 B export with the label pop is added to the JWT body as pop, then the body is signed by slot 0."} />
+
+| Request field | Becomes |
+|---|---|
+| `nonce` | strict standard base64 with padding, 32..64 B decoded; copied unchanged into `nonce`; part of the HPKE info |
+| `aud` | verifier ID, 1..64 printable ASCII (0x20..0x7E); copied into `aud` |
+| `kid` | the key, private part stored; token scope exactly `keymgmt:use:<kid>` (same case as sent), `sub` not `M`, TLS |
+| `include_metadata` | optional, default false; `true` adds `key.label` and, when not empty, `key.descr` (base64); a non-boolean is ignored |
+| `pop_args.enc` | enc: strict base64, exactly the `enc` length of the KEM: 65 / 97 / 133 B (P-256 / P-384 / P-521), 32 B X25519, 56 B X448, 768 / 1088 / 1568 B ML-KEM; another length or (DH KEMs) not a valid point → 400; a damaged ML-KEM enc of the right length gives a `pop.export` that does not match |
+
+| Response field | Value |
+|---|---|
+| `attestation` | JWT, ES256 by secure element slot 0: header `alg`, `typ`, `kid`, `jwk`; body `iss`, `aud`, `iat`, `exp` = iat + 300, `nonce`, `jti`, `device`, `auth` (whenever a token was sent: its login context), `key`, `pop.export`: 32 B, base64 |
+
+**Leaves: the JWT with the PoP. Stays: d<sub>dev</sub>, sk, ss, exporter secret.**

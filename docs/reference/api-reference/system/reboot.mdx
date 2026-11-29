@@ -1,0 +1,106 @@
+---
+title: "Reboot"
+description: "Restarts the device through the bootloader, which invalidates all issued access tokens (JWT_TOKEN)."
+---
+
+<Roles user master ext />
+
+<Scope main="system:config" alt={["system:upgrade", "system:shutdown"]} />
+
+On an initialised device the token must carry exactly one of the scopes `system:config`, `system:upgrade` or
+`system:shutdown` (any role). On a device that is not initialised no token and no scope are needed.
+
+## Reboot the device
+
+<Endpoint method="GET" path="/api/system/reboot" operationId="getSystemReboot" />
+
+Performs a normal restart through the bootloader, like a power cycle. The device replies 200 with
+`Connection: close`, writes the audit entry and restarts about 2 s later. All issued tokens become invalid, because
+each boot creates a new session key: log in again after the restart (see
+[User authentication](../authorization/user-authentication.mdx)).
+
+Use it to apply changes that take effect at boot, or to bring the device back to a defined state. To find out when
+the device is back, poll [`GET /api/system/status`](version-and-status.mdx#getSystemStatus) until it answers again
+(`uptime` restarts from 0). The endpoint works over plain HTTP and in both builds (PPA and EPA).
+
+:::info Bootloader reset counter (1.3.1)
+Every restart requested through the API (this endpoint, the USB mode switch, the firmware install, the storage
+reclaim, the wipe-out) clears the bootloader's reset counter first. The bootloader enters its
+[low level USB mode](upgrade/firmware/low-level-usb-mode.mdx) after a series of software resets that the application
+did not clear; before 1.3.1 several quick API reboots in a row could therefore leave a working device in USB mode.
+The device's own restart about 10 s after boot, when the USB network has received (almost) no data, is still counted.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:config`, `system:upgrade` or `system:shutdown`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- Empty body, `Connection: close`. The device restarts about 2 s later.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired (also on a device that is not initialised).
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The device is initialised and the token carries none of `system:config`, `system:upgrade`, `system:shutdown`
+  (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress (firmware or management app install, USB mode switch), or (PPA) the disks are
+  being formatted. Checked before the token and the scope (an invalid token that was sent still gets 401 first).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (software install / disk format) → initialised device: 401 (no token) → 403 (scope) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- The scope must match one of the three values exactly (1.2.2 accepted a prefix).
+- 1.3.1: also refused with 409 while the disks are formatted (before only during a software install).
+- 1.3.1: API reboots clear the bootloader reset counter (see above).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:shutdown` |
+| LOG_TYPE_REBOOT | LOG_RESULT_OK | 200 |
+
+The subject is the token `sub`; it is empty when the call was made without a token on a device that is not
+initialised.

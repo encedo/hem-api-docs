@@ -1,0 +1,113 @@
+---
+title: "Low level USB mode"
+description: "Restarts the device into the bootloader's low level USB mode, the last-resort way to load a firmware image over USB."
+---
+
+<Roles user master ext />
+
+<Scope main="system:upgrade" alt="system:config" />
+
+On an initialised device the token must carry exactly the scope `system:upgrade` or `system:config` (any role). On a
+device that is not initialised no token is needed (a token that is sent must still be valid).
+
+:::info
+TLS is not required. The low level USB mode is a last-resort method for loading a firmware image, for example when
+the regular [firmware upgrade](index.mdx#upgrade-procedure) is not possible. The firmware image is signed, so there
+is no worry about its integrity or genuineness.
+:::
+
+## Restart into the low level USB mode
+
+<Endpoint method="GET" path="/api/system/upgrade/usbmode" operationId="getSystemUpgradeUsbmode" />
+
+Restarts the device into the bootloader's low level USB mode, in which the bootloader takes a firmware image (Intel
+HEX) over a USB CDC-ACM serial link instead of the HTTP API. The device replies 200 with `Connection: close`, writes
+the audit entry and restarts about 2 s later. While the bootloader is in this mode the HTTP API is not available;
+the image is loaded over the serial link.
+
+The operation exists in both builds (PPA and EPA). From the reply on, the device is busy with the install: the
+uploads and every other endpoint that checks for a software install answer 409 until the restart. Like every
+restart requested through the API, it clears the bootloader reset counter first (see
+[Reboot](../../reboot.mdx#getSystemReboot)).
+
+:::note
+The bootloader also enters this mode on its own after a series of software resets that the firmware did not clear,
+for example when the firmware keeps restarting within seconds of booting.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- Accepted. Empty body, `Connection: close`. The device restarts into the low level USB mode about 2 s later; no
+  further HTTP requests are served.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid, expired or longer than 2048 characters (also on a device that is not
+  initialised). The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- The path is not exactly `/api/system/upgrade/usbmode` (trailing `/`, query string). Returned after the access
+  check.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is already in progress (`install_fw`, `install_ui`, an earlier `usbmode`).
+- PPA: the disks are being formatted (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (no token, initialised device) → 403 (scope) → 409 (PPA: disk format) → 404 (sub-path) → 409 (install in
+progress) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- 1.3.1: refused with 409 while the disks are being formatted (PPA).
+- 1.3.1: the restart clears the bootloader reset counter, so quick API restarts no longer end in the USB mode by
+  accident.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+| LOG_TYPE_UPGRADE | LOG_RESULT_ERROR | 409 (install in progress) |
+| LOG_TYPE_UPGRADE | LOG_RESULT_OK | 200 |
+
+The subject is the token `sub`; it is empty when the call was made without a token on a device that is not
+initialised.

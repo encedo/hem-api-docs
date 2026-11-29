@@ -1,0 +1,26 @@
+---
+title: "System"
+description: "Endpoints that identify, monitor, configure, attest, upgrade and maintain the device itself."
+---
+
+The `/api/system/*` endpoints manage the device rather than its keys. They are grouped as follows:
+
+| Page | What it covers |
+|---|---|
+| [Version & Status](version-and-status.mdx) | Open endpoints: hardware, firmware and bootloader identity; device state (initialisation, clock, failure state, disks). |
+| [Checkin](checkin.mdx) | Remote check-in with the Encedo backend: firmware verification, trusted time, remote actions. |
+| [Configuration](configuration.mdx) | Read and change the device configuration, wipe-out; factory provisioning of the device certificate (PPA). |
+| [Attestation](attestation.mdx) | Device certificate and `genuine` token; signed attestation of the device and, optionally, of one stored key. |
+| [Upgrade](upgrade/index.mdx) | Upload, check and install firmware and the management app (PPA); low level USB mode. |
+| [Reboot](reboot.mdx) | Restart the device; invalidates all tokens. |
+| [Shutdown](shutdown.mdx) | Stop the device's services until it is power-cycled. |
+| [Self-test](self-test.mdx) | Run the self-tests on demand and read their results and the key storage statistics. |
+| [Storage reclaim](storage-reclaim.mdx) | Report on and request the reclaim (defragmentation) of the key storage, which runs at the next boot. |
+
+Most of these endpoints require a token with a `system:*` scope (see the
+[access matrix](../../../preliminary/general-information.md#access-matrix)); `status`, `version` and the check-in
+are open. While a software install runs or (PPA) the disks are being formatted, every `/api/` endpoint except
+`status` and `version` answers 409; during an install the firmware and management app checks (`check_fw`,
+`check_ui`) still report their state (see [Processing order](../../../preliminary/protocol.md#processing-order)).
+
+<DocCardList />

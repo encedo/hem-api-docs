@@ -1,0 +1,374 @@
+---
+title: "User authentication"
+description: "Local login of the User or the Master: sign a challenge with the key derived from the passphrase and receive a bearer token with the scope you need."
+---
+
+<Roles user="no token" master="no token" ext={false} />
+
+<Scope />
+
+The local login turns a passphrase into a bearer token in two calls: get a challenge, then send an `auth` JWT
+signed with the X25519 key derived from the passphrase ([Signed request JWT](./index.mdx#signed-request-jwt)).
+The key in the JWT's `iss` selects the role: the configured `userkey` gives role `U` (User), the `masterkey` role
+`M` (Master; if both keys are equal, `M`). The token carries exactly the scope you ask for, so request what the
+next calls need (see [Scope values](#scope-values) and the
+[access matrix](../../../preliminary/general-information.md#access-matrix)). A paired external authenticator logs
+in with [`ext/request` and `ext/token`](./external-authenticator/authentication.mdx) instead.
+
+Both operations are open (no token, no scope) and allowed over plain HTTP, in the PPA and EPA builds. They need an
+initialised device ([Initialisation](./initialisation.mdx)). They also work while the device is in a self-test
+failure state (FLS), so that the Master can still inspect or wipe it.
+
+**Clock.** With the device option `trusted_ts` on, both operations answer 403 until the RTC has been set by a
+[check-in](../system/checkin.mdx). With `trusted_ts` off, the login itself sets the device clock from the `iat`
+claim (see [Clock and token lifetime](#clock-and-token-lifetime)).
+
+:::info
+Every reply of the `POST /api/auth/token` handler (403, 409, 400, 401, 500 and 200) is delayed to at least
+500 ms; the errors of the request processing before it (411, 413, …) are not. Every reply other than 200 counts as
+a failure: after more than 3 failures the minimum becomes 1500 ms, until a login succeeds more than 15 s after the
+last failure. The failure counter is shared by all clients of the device.
+:::
+
+:::warning
+After a remote lock (check-in action `L`) the `userkey` is refused (401) until the next power-up; only the Master
+can log in. A reboot, a power-up or a remote lock also invalidates every token issued before.
+:::
+
+## Get a login challenge
+
+<Endpoint method="GET" path="/api/auth/token" operationId="getAuthToken" />
+
+Step 1 of 2. Returns a fresh challenge: the session public key `spk` to sign with, the nonce `jti` to put into the
+`auth` JWT, and the user label `lbl` (for example to greet the user). The `jti` is accepted once, by a
+`POST /api/auth/token` within 120 s; get a new challenge for every login attempt.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Challenge issued">
+
+```json
+{
+  "exp": 1794586333,
+  "spk": "6d7ldUTY1tXhp4q131PcUY67rTND1cpUF4uUX1TYKgQ=",
+  "jti": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=",
+  "lbl": "John Doe",
+  "eid": "2W/AbJwPedopPVrMvEXjxvAgZ2+goyuAly0mQF9ymDs="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- A folded (continued) header line, or an `Origin` header longer than 256 characters. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Invalid JWT_TOKEN">
+
+- An `Authorization` header was sent and its token is invalid (bad scheme, longer than 2048 characters, wrong
+  signature, expired, no `scope` / `sub`). No token is needed: do not send one. The reply carries
+  `WWW-Authenticate: Bearer realm="hem"` and the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- `trusted_ts` is on and the RTC has not been set since power-up. Run a [check-in](../system/checkin.mdx) first.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path: the route must be exactly `/api/auth/token`.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The challenge could not be built (nonce generation or out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (`trusted_ts` on, RTC not set) → 409 (not initialised) → 409 (busy) → 500 / 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `exp` | Integer | Challenge expiry, device clock + 60 s. Unix time once the RTC is set; while it is not set (`trusted_ts` off) the uptime + 60 s. Informational: the nonce is accepted for 120 s |
+| `spk` | String | Session X25519 public key of the device, base64 of 32 bytes. New at every power-up and remote lock. Sign the `auth` JWT with X25519(your private key, `spk`) |
+| `jti` | String | Device nonce, base64 of 32 bytes. Copy it into the `auth` JWT |
+| `lbl` | String | User label (`cfg.user` of the initialisation), up to 63 bytes |
+| `eid` | String | EncedoID: the device identity X25519 public key, base64 of 32 bytes. Constant for the device |
+
+#### Log entries
+
+Not audit-logged.
+
+## Log in
+
+<Endpoint method="POST" path="/api/auth/token" operationId="postAuthToken" />
+
+Step 2 of 2. Exchanges a signed `auth` JWT for a bearer token. The device verifies the signature with
+X25519(session private key, `iss`), checks that `iss` is the `userkey` or the `masterkey` and that `jti` is an
+unused nonce of the last 120 s, validates the requested scope, and issues a token with that scope for role `U` or
+`M`. Send the token as `Authorization: Bearer <token>` with the following calls.
+
+The nonce is used up only once the signature, `exp` / `nbf` and `iss` checks have passed; a later 400 (invalid
+`scope`) still uses it up. In every case of failure get a new challenge before you retry.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Content-Type<Req /> | String | application/json. Any other type makes the POST a file upload, refused with 400 / 401 / 403 / 404 / 413 |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `auth`<Req /> | String | Compact JWT, HS256, header `{"alg":"HS256","typ":"JWT","ecdh":"x25519"}`, HMAC key X25519(client private key, `spk`). Claims below. Not a string: 400; any JWT problem: 401, except a missing or invalid `scope`: 400 |
+
+#### Claims of the `auth` JWT
+
+| Claim | Type | Description |
+|---|---|---|
+| `iss`<Req /> | String | Your X25519 public key, base64 of 32 bytes: the configured `userkey` (role `U`) or `masterkey` (role `M`). Any other key: 401 |
+| `jti`<Req /> | String | The `jti` of [`GET /api/auth/token`](#getAuthToken). Accepted once, within 120 s of its issue; otherwise 401 |
+| `scope`<Req /> | String or Array | The scope of the token: one value as a string, or an array of 1..8 different values with at most one `storage:*` value. The token keeps the type (string or array). See [Scope values](#scope-values). Missing, `""`, `[]` or any invalid value: 400 |
+| `exp` | Integer | Expiry of the token, Unix time; 401 when it has already passed. At most 12 h ahead (a later value is cut; see [Clock and token lifetime](#clock-and-token-lifetime) for what the 12 h count from). Absent, not a number or exactly -1: the token is valid for 5 min. Earlier than `iat`: `iat` + 30 s. Any other value of 0 or less: 401 |
+| `iat` | Integer | The current time, Unix time. With `trusted_ts` off it sets the device clock, see [Clock and token lifetime](#clock-and-token-lifetime). Absent or not a number: treated as absent (no clock set; the defaults of `exp` count from the device clock) |
+| `nbf` | Integer | Optional, Unix time; 401 while it is in the future. Leave it out while the RTC is not set: the device clock is then the uptime, so any real time is in the future |
+| `ctx` | String | Optional application context, 1..64 bytes (UTF-8), copied into the token. Longer, empty or not a string: ignored |
+
+Other claims (such as `aud`) are ignored. A JWT header member `iss`, `sub` or `aud` must equal the claim of the
+same name (401 otherwise).
+
+#### Scope values {/* #scope-values */}
+
+Values are exact and case-sensitive. A token grants an operation when one of its values matches what the
+operation requires (see the [access matrix](../../../preliminary/general-information.md#access-matrix)).
+
+| Scope | Grants |
+|---|---|
+| `system:config` | Read and change the configuration, self-test, storage reclaim, external authenticator pairing, upgrades and uploads, reboot, shutdown |
+| `system:upgrade` | Upgrades and uploads, reboot |
+| `system:shutdown` | Shutdown, reboot |
+| `auth:ext:pair` | External authenticator pairing; also `GET /api/system/config` and the key search |
+| `logger:get` | Audit log key, list and files; also `GET /api/system/config` |
+| `logger:del` | Accepted in a token; no operation uses it |
+| `keymgmt:list` | List the keys; also the key search |
+| `keymgmt:search` | Search the keys |
+| `keymgmt:get` | Get a key |
+| `keymgmt:gen` | Create a key; also get and derive |
+| `keymgmt:imp` | Import a key |
+| `keymgmt:upd` | Update a key |
+| `keymgmt:del` | Delete a key |
+| `keymgmt:derive` | Derive a key |
+| `keymgmt:use:<KID>` | Cryptographic operations with the key `<KID>` (32 hex characters, compared as sent; the key need not exist yet); also get that key and attest it |
+| `storage:disk<N>`, `storage:disk<N>:ro`, `storage:disk<N>:rw` | PPA: unlock and lock disk N (0 or 1) |
+
+Example: a token for listing the keys and using one key:
+
+```json
+{ "scope": ["keymgmt:list", "keymgmt:use:09bd0958e1499ecfd51ea62a3f49a84c"] }
+```
+
+#### Clock and token lifetime {/* #clock-and-token-lifetime */}
+
+With `trusted_ts` **off**, every successful login whose `iat` lies between 1631050000 and 4102444800 (2021-09 ..
+2100-01) and after the initialisation time sets the device clock (RTC) to `iat`. This is how a device without
+access to the Encedo backend gets its time: from the client. Always send the real current time as `iat`
+(`iat` is read as a 32-bit number: a later value is taken as 2038-01-19T03:14:07Z). With `trusted_ts` **on**, the
+clock comes from the check-in only and `iat` is not used for it.
+
+The 12 h limit of `exp` is applied before the login sets the clock: it counts from the device clock when the RTC
+is set, otherwise from `iat` (from the uptime when `iat` is absent). When `iat` equals the device time, or
+`trusted_ts` is on, the token lives as long as requested, up to 12 h. Otherwise (`trusted_ts` off) the lifetime on
+the new clock differs:
+
+- RTC set, `iat` behind the device clock: the clock goes back to `iat` and the token is valid for up to 12 h plus
+  the difference.
+- RTC set, `iat` more than 12 h ahead of the device clock: the token has already expired when it is issued.
+- RTC not set and `iat` not taken as the clock (not later than the initialisation time, or outside the range
+  above): the clock stays the uptime, so a token with a real-time `exp` stays valid until the RTC is set or the
+  device restarts. A token issued without `iat` expires as soon as the RTC is set.
+
+Example: the decoded claims of an `auth` JWT for the challenge above (header
+`{"alg":"HS256","typ":"JWT","ecdh":"x25519"}`):
+
+```json
+{
+  "iss": "fv+xlt9YXgbBoWazrv7/VUxBUslhKRaMbTBd4qfcqRg=",
+  "jti": "oTb3agYAepgb5YB227tu+g1E50fjhIP6NU6NIbIW4u0=",
+  "scope": ["keymgmt:list", "keymgmt:use:09bd0958e1499ecfd51ea62a3f49a84c"],
+  "iat": 1794586280,
+  "exp": 1794589880
+}
+```
+
+Request:
+
+```json
+{
+  "auth": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCIsImVjZGgiOiJ4MjU1MTkifQ.eyJpc3MiOiJmdit4bHQ5WVhnYkJvV2F6cnY3L1ZVeEJVc2xoS1JhTWJUQmQ0cWZjcVJnPSIsImp0aSI6Im9UYjNhZ1lBZXBnYjVZQjIyN3R1K2cxRTUwZmpoSVA2TlU2TkliSVc0dTA9Iiwic2NvcGUiOlsia2V5bWdtdDpsaXN0Iiwia2V5bWdtdDp1c2U6MDliZDA5NThlMTQ5OWVjZmQ1MWVhNjJhM2Y0OWE4NGMiXSwiaWF0IjoxNzk0NTg2MjgwLCJleHAiOjE3OTQ1ODk4ODB9.e8Ctt8JuNuEvbJnLEqHRa3DSr5395isfCc6BS9YI5bY"
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Authenticated">
+
+```json
+{
+  "token": "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJzY29wZSI6WyJrZXltZ210Omxpc3QiLCJrZXltZ210OnVzZTowOWJkMDk1OGUxNDk5ZWNmZDUxZWE2MmEzZjQ5YTg0YyJdLCJzdWIiOiJVIiwiaWF0IjoxNzk0NTg2MjgxLCJleHAiOjE3OTQ1ODk4ODAsImp0aSI6ImhMUW1ZTXNxSGhrZU16QVA1b2FyVHlnR0NsLy9HSHMwVnV3VDRTb1lOUEU9Iiwib3JnIjoiaHR0cHM6Ly9hcHAuZXhhbXBsZS5jb20iLCJ1cHQiOjUxMiwidiI6MX0.A3x42jDiMd3modlov16suqwMHz8bTSd7dhkf5h0qVRs"
+}
+```
+
+The token issued for the request above, sent from a web application at `https://app.example.com` (decoded below).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or `auth` is missing or not a string.
+- The `scope` claim is missing, `""`, `[]`, not a string or array, or has an invalid or repeated value, more than
+  8 values or more than one `storage:*` value. Checked last: the nonce is already used up.
+- Request framing: bad or zero `Content-Length`; a folded header line or an `Origin` over 256 characters
+  (connection closed); a JSON body with more than 128 structural tokens.
+- A non-JSON POST (treated as an upload) with an invalid file name, or any non-JSON POST on EPA.
+
+</ResponseCode>
+<ResponseCode code="401" title="User not authenticated">
+
+- The `auth` JWT is malformed (also an empty segment), or its signature does not verify: wrong private key,
+  `iss` missing, not base64 of 32 bytes or not usable for X25519, the `"ecdh":"x25519"` header missing, or the
+  JWT was signed for another challenge / power-up.
+- `alg` is not HS256, `exp` has passed, `nbf` is in the future; a JWT header `iss` / `sub` / `aud` differs from
+  the claim.
+- `iss` is neither the `userkey` nor the `masterkey`, or it is the `userkey` and the device is remotely locked.
+- `jti` missing, not base64 of 32 bytes, not issued by this device since power-up, older than 120 s or already
+  used.
+- An `Authorization` header was sent and its token is invalid (no token is needed).
+- PPA: a non-JSON (upload) POST without a token.
+
+Failed logins are not audit-logged. The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is
+closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Clock RTC not set">
+
+- `trusted_ts` is on and the RTC has not been set since power-up. Run a [check-in](../system/checkin.mdx) first.
+- PPA: a non-JSON (upload) POST whose token has neither `system:upgrade` nor `system:config`. Send
+  `Content-Type: application/json`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or anything appended to the path (exact route).
+- PPA: a non-JSON POST (treated as an upload) that passed the upload checks; there is no upload on this path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is not initialised.
+- A software install is in progress, or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The token or the reply could not be built (nonce generation or out of memory). When only the reply failed,
+  `LOG_TYPE_AUTH_SUCCESS_INTERNAL` has already been written. A clock set from `iat` has already been made.
+- Out of memory for the request path or the body buffer (nothing was processed).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+403 (`trusted_ts` on, RTC not set) → 409 (not initialised) → 409 (busy) → 400 (body not JSON, `auth` missing / not a string) → 401 (JWT format, signature, `alg`, `exp`, `nbf`) → 401 (`jti` format) → 401 (`iss` not a configured key, user locked) → 401 (`jti` not a valid unused nonce; consumed from here on) → 400 (`scope`) → RTC set from `iat` → 500 / 200.
+
+Every reply of the handler (403, 409, 400, 401, 500, 200) is delayed, see above; replies of the request
+processing before it (411, 412, 413, …) are not.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `token` | String | Bearer JWT (HS256, signed with the session key), claims below. Valid until its `exp`, the next reboot / power-up or a remote lock. Send as `Authorization: Bearer <token>` |
+
+Claims of the issued token, in this order (header `{"typ":"JWT","alg":"HS256"}`):
+
+| Claim | Type | Description |
+|---|---|---|
+| `scope` | String or Array | The requested scope, same type as requested |
+| `sub` | String | Role: `U` (User) or `M` (Master) |
+| `iat` | Integer | Issue time, device clock (after a clock set by this login) |
+| `exp` | Integer | Expiry, Unix time (see the `exp` claim of the request) |
+| `jti` | String | Fresh device nonce identifying the token, base64 of 32 bytes. The token itself is reusable until `exp` |
+| `ctx` | String | The `ctx` of the request; absent when none was given |
+| `org` | String | The `Origin` header of the login request; absent without one or when longer than 128 characters |
+| `upt` | Integer | Device uptime in seconds when the token was issued |
+| `v` | Integer | Version of the login context, `1` |
+
+`org`, `upt` and `v` form the login context that the
+[attestation](../system/attestation.mdx#postSystemConfigAttestation) reports (block `auth`, method `pwd`), so a
+verifier can see how and how long ago the caller logged in. Decoded example (the token above):
+
+```json
+{
+  "scope": ["keymgmt:list", "keymgmt:use:09bd0958e1499ecfd51ea62a3f49a84c"],
+  "sub": "U",
+  "iat": 1794586281,
+  "exp": 1794589880,
+  "jti": "hLQmYMsqHhkeMzAP5oarTygGCl//GHs0VuwT4SoYNPE=",
+  "org": "https://app.example.com",
+  "upt": 512,
+  "v": 1
+}
+```
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_AUTH_SUCCESS_INTERNAL | LOG_RESULT_OK | 200 (subject = role `U` / `M`, data = the granted scope values separated by spaces); also 500 when only the reply could not be built |
+| LOG_TYPE_RTC_SET | LOG_RESULT_OK | `trusted_ts` off: the login set the RTC from `iat` for the first time since power-up (data = new time) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403, PPA non-JSON (upload) POST without the `system:upgrade` / `system:config` scope |
+
+Failed logins are not logged.
+
+:::note Changed in 1.3
+- `scope` is required and validated (400): exact values, a string or an array of up to 8 values. It was optional,
+  free text and matched as a prefix.
+- Token lifetime: 5 min without `exp` (was 60 s), at most 12 h (1.3.1; the requested `exp` was taken as it
+  came).
+- The `jti` is single-use and valid for 120 s; since 1.3.1 it is used up only after the `iss` check, so a JWT
+  signed with an unknown key no longer wastes the challenge.
+- Issued tokens carry the login context `org`, `upt`, `v`.
+- A login that sets the clock for the first time writes `LOG_TYPE_RTC_SET`.
+- Base64 values are decoded strictly (standard alphabet, padded); a 401 carries `WWW-Authenticate`.
+:::

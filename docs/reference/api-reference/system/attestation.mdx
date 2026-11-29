@@ -1,0 +1,736 @@
+---
+title: "Attestation"
+description: "Proves that a verifier is talking to a genuine Encedo HEM: the device certificate (or CSR) with a signed genuine token, and a signed attestation JWT for the device and, optionally, one stored key with a proof of possession."
+---
+
+<Roles user master ext />
+
+<Scope note="Any valid token on an initialised device; no token before the initialisation" />
+
+Attestation lets a third party (a verifier: a server, a relying application, the Encedo verification service
+`attest.encedo.com`) check that a reply comes from a genuine Encedo HEM, which firmware and policy it runs, who is
+logged in, and that a given key really lives inside it. The device signs every attestation with its own device
+key, which never leaves it:
+
+- **PPA** signs inside the ATECC608 secure element (slot 0, the key of the device certificate issued by Encedo);
+  the attestation JWT says `"assurance": "hard"`.
+- **EPA** has no secure element per chip. It signs with the EPA attestation key, a P-256 key derived at every
+  bootstrap (`att` member of [`POST /api/system/config`](configuration.mdx#postSystemConfig)) and certified by
+  the module (see [EPA attestation trust chain](#epa-attestation-trust-chain)); the JWT says
+  `"assurance": "soft"`. Without that key both endpoints answer 409.
+
+Two endpoints:
+
+| Endpoint | Returns | Use it to |
+|---|---|---|
+| `GET /api/system/config/attestation[/{nonce}]` | the device certificate (or CSR) and a short signed *genuine* token | obtain the certificate that verifies everything the device signs; prove liveness of the device, optionally bound to your nonce |
+| `POST /api/system/config/attestation` | a signed attestation JWT | prove device, firmware, policy, login context and, with `kid`, one stored key and possession of its private part |
+
+A typical verifier calls `GET /api/system/config/attestation` once to obtain `crt`, checks it (PPA: against the
+Encedo PKI; EPA: the [trust chain](#epa-attestation-trust-chain)), then asks for an attestation JWT with a fresh
+nonce and checks that the JWT `jwk` is the public key of `crt`.
+
+Both routes work in both builds (PPA and EPA). They are refused with 409 while a software install runs, while
+(PPA) the disks are being formatted, and in the self-test failure (FLS) state.
+
+:::note Changed in 1.3
+- New: `POST /api/system/config/attestation` (attestation JWT with key proof of possession and the login context
+  `auth`) and the optional `/{nonce}` segment of the GET.
+- `GET /api/system/config/attestation` now also works on EPA (it was PPA only); the new POST works on both builds.
+- The `genuine` signature is raw `r‖s` (64 bytes); in 1.2.2 it was DER.
+- 1.3.1: also refused with 409 while the disks are formatted.
+:::
+
+## Get device attestation data
+
+<Endpoint method="GET" path="/api/system/config/attestation" operationId="getSystemConfigAttestation" />
+<Endpoint method="GET" path="/api/system/config/attestation/{nonce}" operationId="getSystemConfigAttestationNonce" />
+
+Returns the device certificate `crt` (or, while there is no certificate, a CSR) and a freshly signed `genuine`
+token. The certificate holds the public key that verifies `genuine` (also the `genuine` returned by
+[`GET /api/auth/init`](../authorization/initialisation.mdx#getAuthInit)) and the attestation JWT of
+[`POST /api/system/config/attestation`](#postSystemConfigAttestation); it is the anchor of every attestation.
+
+Without a path segment the token is `<SKID>.<TS>.<SIG>` and signs only a timestamp, so anyone who saw it can replay
+it until that time ([GEN-1](../../crypto-flows/attestation.mdx#fig-attest-get-1)). Send your own random challenge
+as the `{nonce}` segment to get `<nonce>.<SKID>.<TS>.<SIG>`, whose signature covers the nonce
+([GEN-2](../../crypto-flows/attestation.mdx#fig-attest-get-2)): the token then proves that the device answered
+*this* request. Both variants run the same checks and return the same fields.
+
+What the reply carries depends on the build and the provisioning state:
+
+| Device | `crt` | `csr` | `key` | `genuine` signed by |
+|---|---|---|---|---|
+| PPA, provisioned (device certificate stored) | yes | - | - | secure element slot 0 |
+| PPA, not provisioned yet (factory) | - | yes | yes | secure element slot 0 |
+| EPA, HEM attestation certificate known | yes | - | - | EPA attestation key |
+| EPA, no certificate | - | yes | - | EPA attestation key |
+
+A PPA that is not provisioned returns a CSR for its device key and the public key of its second (slot 1) key; the
+Encedo factory CA turns the CSR into the device certificate, which is written once with
+[`POST /api/system/config/provisioning`](configuration.mdx#postSystemConfigProvisioning)
+([GEN-3](../../crypto-flows/attestation.mdx#fig-attest-get-3)). Provisioning accepts only the nonce-less token: a
+nonce-bound one is at least 166 characters, over its 150-character limit (400).
+
+On an EPA, `crt` is the HEM attestation certificate loaded with the bootstrap `att.crt` (when it matched the
+derived key); before [`POST /api/auth/init`](../authorization/initialisation.mdx#postAuthInit) the device keeps it
+in RAM, afterwards in the key repository next to the attestation key. Without a certificate the reply carries the
+CSR of the attestation key instead (subject `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`).
+
+:::info
+No scope is checked: on an initialised device any valid token of any role is enough; on a device that is not
+initialised no token is needed (a token that is sent must still be valid, otherwise 401). Plain HTTP works. The
+call is not audit-logged.
+:::
+
+#### Verifying the `genuine` token
+
+1. Split the token at the dots: three segments (no nonce) or four (nonce first).
+2. SKID: base64-decode it; it must equal SHA-1 of the uncompressed public key `04‖X‖Y` (65 bytes) of `crt` (or of
+   the CSR) - the subjectKeyIdentifier of the certificate.
+3. TS: base64-decode it to a decimal string, the device time plus 60 s (unix seconds). Treat it as the expiry
+   of the token. The device clock counts from power-up until the RTC is set.
+4. SIG: base64-decode it to 64 bytes `r‖s` and verify ECDSA P-256 with the `crt` public key over SHA-256 of
+   - the decimal TS string (no nonce), or
+   - the token text `<nonce>.<SKID>.<TS>` exactly as received, without the last dot and SIG (with a nonce).
+5. With a nonce: the first segment must be the nonce you sent.
+6. Check `crt` itself (PPA: issued by the Encedo PKI; EPA: see the [trust chain](#epa-attestation-trust-chain)).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN, any scope and any role. Required on an initialised device; not needed on a device that is not initialised. |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `nonce` | String | Only in `/api/system/config/attestation/{nonce}`. The caller's challenge: base64url **without padding**, 32..64 bytes decoded (43..86 characters). Echoed as the first segment of `genuine` and covered by its signature. The whole rest of the path after `attestation/` is taken as the nonce (a further `/` or a query string makes it invalid). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+PPA, provisioned, `GET /api/system/config/attestation`:
+
+```json
+{
+  "crt": "MIICBTCCAaugAwIBAgICAK8wCgYIKoZIzj0EAwIwQTELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHTAbBgNVBAMMFEVuY2VkbyBQUEEgRGV2aWNlIENBMCAXDTI2MDMwMjAwMDAwMFoYDzIwNTEwMzAyMDAwMDAwWjBAMQswCQYDVQQGEwJVSzETMBEGA1UECgwKRW5jZWRvIEx0ZDEcMBoGA1UEAwwTIzAxMjNhNWY2MWM5ZTJkNGJlZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPEun7kkLNMTgPS5OhOhVyF0ZtLg/st4jIdY+pbcJeMYaV0KWJmOFDkpVB2Q5mv3C8B4v/BrPqiT+nWVPjpas9ejgZEwgY4wDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wHwYDVR0jBBgwFoAU91TkFGP4b5BTMfw9MUbwkR99DGwwDgYDVR0PAQH/BAQDAgeAMC4GA1UdEQQnMCWgIwYJKwYBBAGDtycBoBYEFKUkvJfX3EHnOB6bd6TrpNWAIdl6MAoGCCqGSM49BAMCA0gAMEUCIQD0NsEnYx0itdSMpkrvpVav/oZGX3cTsFR53J88pa/5PAIgJRkcJMV8/C/zdKCgKHaTFYlU2cpu9dRzCXx7g44BiWw=",
+  "genuine": "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ=="
+}
+```
+
+The same device, `GET /api/system/config/attestation/0_Q1mVztdnCQ79uYI4mKmM6OvgopFAeaj5z5IKOkzRA` (`crt` as
+above):
+
+```json
+{
+  "crt": "MIICBTCCAaugAwIBAgICAK8wCgYIKoZIzj0EAwIwQTELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHTAbBgNVBAMMFEVuY2VkbyBQUEEgRGV2aWNlIENBMCAXDTI2MDMwMjAwMDAwMFoYDzIwNTEwMzAyMDAwMDAwWjBAMQswCQYDVQQGEwJVSzETMBEGA1UECgwKRW5jZWRvIEx0ZDEcMBoGA1UEAwwTIzAxMjNhNWY2MWM5ZTJkNGJlZTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABPEun7kkLNMTgPS5OhOhVyF0ZtLg/st4jIdY+pbcJeMYaV0KWJmOFDkpVB2Q5mv3C8B4v/BrPqiT+nWVPjpas9ejgZEwgY4wDAYDVR0TAQH/BAIwADAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wHwYDVR0jBBgwFoAU91TkFGP4b5BTMfw9MUbwkR99DGwwDgYDVR0PAQH/BAQDAgeAMC4GA1UdEQQnMCWgIwYJKwYBBAGDtycBoBYEFKUkvJfX3EHnOB6bd6TrpNWAIdl6MAoGCCqGSM49BAMCA0gAMEUCIQD0NsEnYx0itdSMpkrvpVav/oZGX3cTsFR53J88pa/5PAIgJRkcJMV8/C/zdKCgKHaTFYlU2cpu9dRzCXx7g44BiWw=",
+  "genuine": "0_Q1mVztdnCQ79uYI4mKmM6OvgopFAeaj5z5IKOkzRA.FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MQ==.7c5ee794usph3MBmjgiyW4hFzxC3A8NCv4SQrmmhyHxuJA9RI9TZZnzEZjWwiFkxr2b2lX/gIRmMcmjp8Qa4Dg=="
+}
+```
+
+PPA, not provisioned yet (factory state):
+
+```json
+{
+  "csr": "MIIBWzCCAQICAQAwQDELMAkGA1UEBhMCVUsxEzARBgNVBAoMCkVuY2VkbyBMdGQxHDAaBgNVBAMMEyMwMTIzYTVmNjFjOWUyZDRiZWUwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAATxLp+5JCzTE4D0uToToVchdGbS4P7LeIyHWPqW3CXjGGldCliZjhQ5KVQdkOZr9wvAeL/waz6ok/p1lT46WrPXoGAwXgYJKoZIhvcNAQkOMVEwTzAuBgNVHREEJzAloCMGCSsGAQQBg7cnAaAWBBSlJLyX19xB5zgem3ek66TVgCHZejAdBgNVHQ4EFgQU3Osd456KNpsy49XnydzOCL+KWr0wCgYIKoZIzj0EAwIDRwAwRAIgA/2FS5hcWZXQotQPfjQw0qIr6ycWfJ3U6Rvkyct8FBQCID8WX6H3MlrXef82mNiMAaOTQlPrnqbx3VZLiGjFguDl",
+  "key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEk88ufkdTjl2dzo7OIKri77YgoVAYverMhaGFc4NcBl9bILBvxZ5E/eoBr8DebvCsqNTzf6d/meZCdU9BWMyeow==",
+  "genuine": "FgGbp8ddkg5JjxKlt36pUNHKKQQ=.MTc5NDU3NjI0MA==.ISxOI2KHwAzn8dhpKIgbE4WQwtbSG6VyxKd7qlP73skw0ebIgEl+NNOnfZbYyAJNfWIn0UioaJPvYjIhw0gmdQ=="
+}
+```
+
+EPA with its HEM attestation certificate (`EPA@3`):
+
+```json
+{
+  "crt": "MIIB8DCCAZegAwIBAgIQRZwZzrRO71z8JFwL8VATBTAKBggqhkjOPQQDAjBKMQswCQYDVQQGEwJVSzEXMBUGA1UECgwORW5jZWRvIExpbWl0ZWQxIjAgBgNVBAMMGUVuY2VkbyBIRU0gQXR0ZXN0YXRpb24gQ0EwHhcNMjYxMTAxMDAwMDAwWhcNMzYxMTAxMDAwMDAwWjBJMRcwFQYDVQQKDA5FbmNlZG8gTGltaXRlZDEeMBwGA1UECwwVRW5jZWRvRVBBIGF0dGVzdGF0aW9uMQ4wDAYDVQQDDAVFUEFAMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABDbxg0iUeDWLeD9krcsdnKuvIUf8SMdYmEpKTU5HI7AakL84f2l2r9O+yuNW39uwwAU+3xGH0JlVdmlMOJzGGXyjYDBeMAwGA1UdEwEB/wQCMAAwHQYDVR0OBBYEFNOe7AQ29uqNV9/QGAv22+mXusQDMB8GA1UdIwQYMBaAFFH83XDGuXu6y4WCgbOdXGZtD/gkMA4GA1UdDwEB/wQEAwIHgDAKBggqhkjOPQQDAgNHADBEAiAawtRZ3OVvsOK3pZkVWXI4zhaPvdIKWNovYhrpd+ZU6gIgcCUDkFFwLPjWhlpzspQlGdS1gJengGuiQCxq6+saZa0=",
+  "genuine": "udUqydh+D6Ev05pl3TaVcT53Uig=.MTc5NDU4NjQ1OQ==.XgMKbax7cifkMWC8ZFypcBghcj/akwbI6E3CCMieAnoUjWdrvw4IO4RHfqfisvxGfBbFyHJniTVRorjfw7cWtg=="
+}
+```
+
+The example values show the format only: the certificates and tokens come from different devices, so a
+`genuine` SKID here does not match the key of the `crt` next to it.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- `{nonce}` variant: the nonce segment is empty, contains `+`, `/`, `=` or another character outside the
+  base64url alphabet, has a length of 1 mod 4, is not canonical base64url, or does not decode to 32..64 bytes. A
+  further `/` or a query string after the nonce makes it invalid too.
+- Any variant: the request has a folded (continuation) header line or an `Origin` header longer than 256
+  characters; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid (malformed, over 2048 characters, bad signature, expired, no `sub` or
+  `scope`) - also on a device that is not initialised.
+- Not logged. `WWW-Authenticate: Bearer realm="hem"`, the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Nonce-less variant only: a query string or a suffix without `/` was added
+  (`/api/system/config/attestation?x=1`, `/api/system/config/attestationX`).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress, or (PPA) the disks are being formatted.
+- The device is in the self-test failure (FLS) state.
+- EPA only: there is no attestation key - no bootstrap `att` since power-up on a device that is not initialised,
+  the device was initialised without `att`, or the attestation key record was deleted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- PPA: a secure element operation failed. The body is a short bare text tag (sent as `application/json`, but not
+  valid JSON - no quotes): `atecc_1` certificate read, `atecc_2` CSR generation, `atecc_3` slot 1 public key read,
+  `atecc_4` reply printing, `atecc_5` genuine token signing. The device retries each secure element step once
+  after 300 ms before giving up.
+- PPA: out of memory or base64 encoding failed (empty body).
+- EPA: out of memory, CSR or certificate encoding, or signing failed (empty body).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (initialised, no token) → 409 (software install / disk format / FLS) → 400 (nonce) → 500 (secure element,
+memory, signing) or, EPA, 409 (no attestation key) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `crt` | String | Standard base64 DER X.509 certificate. PPA: the device certificate stored in the secure element (when provisioned). EPA: the HEM attestation certificate (when the bootstrap `att.crt` matched the derived key). |
+| `csr` | String | Standard base64 DER PKCS#10 v1 CSR (version field 0), not PEM; only when there is no `crt`. PPA: CSR of the slot 0 device key, signed by it (SHA256withECDSA), subject `C=UK, O=Encedo Ltd, CN=#<secure element serial hex>`, SAN otherName OID `1.3.6.1.4.1.56231.1` = SHA-1 of the slot 1 public key `04‖X‖Y`, subjectKeyIdentifier set. EPA: CSR of the attestation key, subject `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`, no SAN. |
+| `key` | String | PPA only, together with `csr`: standard base64 DER SubjectPublicKeyInfo of the secure element slot 1 public key. Never on EPA. |
+| `genuine` | String | Always present. Without a nonce `<SKID>.<TS>.<SIG>`, with a nonce `<nonce>.<SKID>.<TS>.<SIG>`: SKID = base64 SHA-1 of `04‖X‖Y` of the signing key; TS = base64 of the decimal string device time + 60 (unix s); SIG = base64 raw ECDSA P-256 `r‖s` (64 bytes) over SHA-256 of the decimal TS string or, with a nonce, of `<nonce>.<SKID>.<TS>`. See [Verifying the `genuine` token](#verifying-the-genuine-token). |
+
+#### Log entries
+
+Not audit-logged.
+
+#### Crypto flows
+
+- [GEN-1. Provisioned, no nonce](../../crypto-flows/attestation.mdx#fig-attest-get-1)
+- [GEN-2. Provisioned, with nonce](../../crypto-flows/attestation.mdx#fig-attest-get-2)
+- [GEN-3. Not provisioned](../../crypto-flows/attestation.mdx#fig-attest-get-3)
+
+## Get an attestation JWT
+
+<Endpoint method="POST" path="/api/system/config/attestation" operationId="postSystemConfigAttestation" />
+
+<Roles user master="Without kid only" ext />
+
+<Scope main="keymgmt:use:<KID>" note="Only when kid is sent; without kid any valid token (none before the initialisation)" />
+
+Returns `{"attestation": "<JWT>"}`: a compact JWS (`typ` `encedo-attest+jwt`, ES256) signed by the device key, in
+which the device states who it is (`device`: hardware, firmware, bootloader, assurance, Common Criteria mode,
+policy), the login context of the token the request was sent with (`auth`), and that it answered the verifier's
+`nonce` for the verifier `aud` within 5 minutes (`iat`, `exp`). The verifier checks the signature with the public
+key of `crt` from [`GET /api/system/config/attestation`](#getSystemConfigAttestation); the header carries that key
+as `jwk` and its SKID as `kid`. The device-only form is shown in
+[ATT-1](../../crypto-flows/attestation.mdx#fig-attest-1).
+
+With `kid` the JWT also describes one stored key (`key`: type, modes, public key, whether it has a private part
+and was generated inside the HEM, times and, with `include_metadata`, its label and description). With `pop_args`
+it adds a **proof of possession** (`pop`): the device uses the private part of that key on the verifier's `aud`
+and `nonce`, so the verifier learns that the key really lives in this device. Choose the PoP method that fits the
+key (table below); for example a signature key gets `pop_args: {}`
+([ATT-4](../../crypto-flows/attestation.mdx#fig-attest-4)), an ECDH key the verifier's ephemeral public key
+([ATT-7](../../crypto-flows/attestation.mdx#fig-attest-7)).
+
+Access:
+
+- Without `kid`: any valid token, any role, plain HTTP allowed. On a device that is not initialised no token is
+  needed, and the JWT has no `auth` block.
+- With `kid`: a token whose scope contains exactly `keymgmt:use:<kid>`, with the KID written in the same hex case
+  as in the request; role `U` or an external authenticator, not `M`; and HTTPS (418 over plain HTTP). On a device
+  that is not initialised `kid` is always refused (403), because no token can exist yet.
+
+:::info
+The `kid` scope check is not audit-logged, unlike other scope failures. The key named by `kid` need not exist: an
+unknown KID (or a system record such as the TLS key) gives a valid JWT **without** `key`, unless `pop_args` is
+sent - then 400. Always check that the `key` block is present and its `kid` is the one you asked for.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN. Required on an initialised device (any scope without `kid`; `keymgmt:use:<kid>` with `kid`). Not needed on a device that is not initialised (only without `kid`). |
+| Content-Type<Req /> | String | application/json |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `nonce`<Req /> | String | Verifier challenge: strict standard base64 with padding, 32..64 bytes decoded (44..88 characters). Copied unchanged into the JWT `nonce` claim; its decoded bytes enter every PoP. Use a fresh random value per request. |
+| `aud`<Req /> | String | Verifier identifier, 1..64 printable ASCII characters (0x20..0x7E). Copied into the JWT `aud` claim and into the PoP input. |
+| `kid` | String | Key ID, exactly 32 hex characters (16 bytes). Adds the `key` block. Requires scope `keymgmt:use:<kid>` (same case), role not `M`, and HTTPS. |
+| `include_metadata` | Boolean | `true` adds `key.label` and `key.descr`. Default `false`; any non-boolean value is treated as `false`. Only meaningful with `kid`. |
+| `pop_args` | Object | Requests a proof of possession; requires `kid`. `{}` = signature PoP, or exactly one of `verifier_eph_pub`, `ciphertext`, `enc` (see below). When present, the reply is a JWT with `pop` or an error, never a JWT without it. |
+
+#### Members of the `pop_args` object
+
+| Name | Type | Description |
+|---|---|---|
+| `verifier_eph_pub` | String | ECDH-MAC PoP: strict base64 ephemeral public key of the verifier on the curve of the key: SEC1 compressed 33 bytes (P-256, secp256k1), 49 bytes (P-384), 67 bytes (P-521); raw 32 bytes (X25519), 56 bytes (X448). |
+| `ciphertext` | String | KEM-MAC PoP: strict base64 ML-KEM ciphertext encapsulated by the verifier to the key's public key: 768 (ML-KEM-512), 1088 (ML-KEM-768), 1568 (ML-KEM-1024) bytes. |
+| `enc` | String | HPKE PoP, keys with the `HPKE` mode only: strict base64 `enc` of an export-only HPKE context (AEAD 0xFFFF) set up by the verifier to the key: 65 (P-256), 97 (P-384), 133 (P-521), 32 (X25519), 56 (X448), 768 / 1088 / 1568 (ML-KEM-512 / 768 / 1024) bytes. |
+
+A member that is present but not a string is ignored (`{"verifier_eph_pub": 1}` acts as `{}`). `pop_args` that is
+not an object (also `null`) gives 400. The fields `verifier_eph_pub_alg` and `ciphertext_alg` of earlier drafts
+are ignored: the key fixes the curve and level.
+
+#### Proof of possession methods
+
+| Key (`key.type`, modes) | `pop_args` | `pop` field | Figure |
+|---|---|---|---|
+| SECP256R1, SECP384R1, SECP521R1, SECP256K1 with ExDSA | `{}` | `signature`: raw `r‖s`, ECDSA with SHA-256 (P-256, secp256k1), SHA-384 (P-384), SHA-512 (P-521) | [ATT-4](../../crypto-flows/attestation.mdx#fig-attest-4) |
+| SECP\* with ECDH or ECDH\_RAW (a key with ECDH and ExDSA accepts either method) | `verifier_eph_pub` | `mac` | [ATT-7](../../crypto-flows/attestation.mdx#fig-attest-7) |
+| CURVE25519, CURVE448 | `verifier_eph_pub` | `mac` | [ATT-7](../../crypto-flows/attestation.mdx#fig-attest-7) |
+| ED25519 (also with the ECDH or ECDH\_RAW mode), ED448 | `{}` | `signature`: pure EdDSA, 64 / 114 bytes | [ATT-5](../../crypto-flows/attestation.mdx#fig-attest-5) |
+| MLDSA44, MLDSA65, MLDSA87 | `{}` | `signature`: pure ML-DSA, empty context | [ATT-6](../../crypto-flows/attestation.mdx#fig-attest-6) |
+| MLKEM512, MLKEM768, MLKEM1024 | `ciphertext` | `mac` | [ATT-8](../../crypto-flows/attestation.mdx#fig-attest-8) |
+| Any key with the `HPKE` mode (P-256/384/521, X25519, X448, ML-KEM) | `enc` only | `export`: HPKE `Export("pop", 32)` | [ATT-9](../../crypto-flows/attestation.mdx#fig-attest-9) |
+| Public-key-only import, symmetric key (HMAC, OTP, AES), unknown KID, system record | - | none: `pop_args` gives 400 | [ATT-2](../../crypto-flows/attestation.mdx#fig-attest-2), [ATT-3](../../crypto-flows/attestation.mdx#fig-attest-3) |
+
+Any other combination is refused with 400: the wrong method for the key, a wrong decoded length for the curve or
+level, a point that does not import, `enc` on a key without `HPKE`, anything but `enc` on an `HPKE` key,
+`verifier_eph_pub` on ED25519. Symmetric keys are attested without loading their secret
+([ATT-3](../../crypto-flows/attestation.mdx#fig-attest-3)).
+
+#### PoP input and how to verify it
+
+Every PoP message is a sequence of fields, each written as a 16-bit big-endian length followed by the bytes. The
+fields are the ASCII prefix, `aud` (ASCII bytes), the key's public key (the decoded bytes of `key.pubkey.primary`)
+and the decoded `nonce`, in this order for all methods:
+
+- **Signature** (`pop.signature`): message = `"encedo-attest-pop:v1:sig"`, `aud`, `pubkey`, `nonce`. Verify the
+  signature over the whole message with `key.pubkey.primary` (ECDSA hashes it with the hash of the curve).
+- **ECDH-MAC** (`pop.mac`): generate an ephemeral key pair on the key's curve and send its public key as
+  `verifier_eph_pub`. *info* = `"encedo-attest-pop:v1:ecdh"`, `aud`, `pubkey`; message = *info*, `nonce`,
+  `verifier_eph_pub` (decoded). `ss` = ECDH(ephemeral private key, key public key).
+- **KEM-MAC** (`pop.mac`): encapsulate to `key.pubkey.primary` and send the ciphertext. *info* =
+  `"encedo-attest-pop:v1:kem"`, `aud`, `pubkey`; message = *info*, `nonce`, SHA-256(ciphertext). `ss` = the 32-byte
+  ML-KEM shared secret.
+- Both MACs: `mac = HMAC-SHA256(HKDF-SHA256(IKM = ss, salt = nonce, info = info, L = 32), message)`; compare it
+  with `pop.mac` (32 bytes).
+- **HPKE** (`pop.export`): HPKE `info` = `"encedo-attest-pop:v1:hpke"`, `aud`, `pk`, `nonce`, where `pk` is the
+  HPKE serialised public key of the key (NIST curves uncompressed `04‖X‖Y`, not the compressed `primary`). Run
+  `SetupBaseS(pk, info)` with the KEM's default KDF and AEAD 0xFFFF (export-only), send `enc`, and compare
+  `pop.export` with your own `Export("pop", 32)`. An ML-KEM `enc` of the right length is never refused (implicit
+  rejection): a damaged one gives 200 with a `pop.export` that does not match.
+
+Neither the private key nor any shared secret leaves the device. See
+[HPKE](../cryptography-operations/hpke.mdx#postCryptoHpkeSeal) and
+[ML-KEM](../cryptography-operations/post-quantum-cryptography/ml-kem.mdx#postCryptoPqcMlkemEncaps) for the
+primitives.
+
+#### Verifying the attestation JWT
+
+1. Split the JWT into its three base64url segments (no padding) and decode the header and the payload.
+2. Header: `alg` = `ES256`, `typ` = `encedo-attest+jwt`. `kid` must be the lowercase hex SHA-1 of `04‖X‖Y` built
+   from `jwk.x` / `jwk.y`, and `jwk` must be the public key of `crt` (from
+   [`GET /api/system/config/attestation`](#getSystemConfigAttestation), checked against the Encedo PKI or the
+   [EPA trust chain](#epa-attestation-trust-chain)).
+3. Signature: ECDSA P-256 with SHA-256, raw `r‖s` (64 bytes), over `b64url(header) "." b64url(payload)`.
+4. Payload: `iss` = `https://attest.encedo.com`, `aud` and `nonce` are yours, `exp` = `iat` + 300. Trust `iat` /
+   `exp` as wall-clock time only when `auth.tts` is `true`; otherwise the device clock may count from power-up.
+5. `device.assurance`: `hard` (PPA) or `soft` (EPA). Take the assurance from the certificate path, never from this
+   claim alone.
+6. With `kid`: `key.kid` is your KID; with `pop_args`: verify `pop` as described above.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "attestation": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImVuY2Vkby1hdHRlc3Qrand0Iiwia2lkIjoi…"
+}
+```
+
+The JWT is `b64url(header).b64url(payload).b64url(r‖s)`; its decoded header and payload are described under
+Response data below.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, or has more than 128 JSON structural tokens; `Content-Length` is 0, not a number or
+  repeated with another value.
+- `Content-Type` is not `application/json`: the request is taken as a file upload and refused - 413 without a
+  file name in `Content-Disposition`, 400 with a file name that is not a valid upload name; otherwise 400 on EPA,
+  while a PPA runs the upload checks (401, 403 or 404 for this path).
+- `nonce` missing, not a string, not strict standard base64, or not 32..64 bytes decoded.
+- `aud` missing, not a string, empty, longer than 64 characters or not printable ASCII.
+- `kid` not a string or not exactly 32 hex characters.
+- `pop_args` not an object, or sent without `kid`; more than one of `verifier_eph_pub`, `ciphertext`, `enc`; one
+  of them not strict base64 or too long (over 70 / 1568 / 1568 bytes decoded).
+- The PoP arguments do not fit the key (method, length, invalid point or `enc`), or the key cannot give a PoP
+  (unknown KID, symmetric key, public-key-only import, system record, public part not exportable). HPKE PoP: also
+  some internal failures while opening the context (random generator initialisation for P-256/384/521, out of
+  memory for the X25519 peer key).
+- A folded header line or an `Origin` header longer than 256 characters (connection closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid (malformed, over 2048 characters, bad signature, expired, no `sub` or
+  `scope`).
+- `WWW-Authenticate: Bearer realm="hem"`, the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- `kid` was sent and there is no valid token (always on a device that is not initialised), the token scope does
+  not contain exactly `keymgmt:use:<kid>` as sent (hex case included), or the token role is `M`.
+- Checked after the body format, before TLS. Not audit-logged; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Exact route: a query string or any suffix (for example `/api/system/config/attestation/x` with POST) was added.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress, (PPA) the disks are being formatted, or the device is in the self-test
+  failure (FLS) state - checked before the body.
+- EPA only: there is no attestation key (checked after the body, scope and TLS checks).
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- `kid` was sent (and the scope check passed) over plain HTTP. Use HTTPS for key attestation.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Signing (or printing) the JWT payload failed: the body is the bare text tag `atecc_6` (also on EPA), sent as `application/json` but not
+  valid JSON. Audit-logged as FAILED.
+- Reading the signer's public key failed (PPA secure element slot 0, EPA attestation key), out of memory, header
+  printing or UUID generation failed (empty body).
+- The PoP computation failed after its arguments were accepted (empty body): ECDH-MAC and KEM-MAC once the shared
+  secret was computed, the signature PoP on any signing failure, HPKE only for out of memory or a failing public
+  key serialisation.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (initialised, no token) → 409 (software install / disk format / FLS) → 400 (body not JSON → `nonce` → `aud`
+→ `kid` format) → 403 (`kid` scope / role) → 418 (`kid` over HTTP) → 400 (`pop_args`) → EPA 409 (no attestation
+key) / 500 (signer key) → 500 (memory, UUID) → 400 / 500 (key lookup and PoP) → 500 `atecc_6` (signing) → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `attestation` | String | The attestation JWT, compact serialisation: three base64url segments without padding. |
+
+**JWT header** (decoded):
+
+| Name | Type | Description |
+|---|---|---|
+| `alg` | String | `ES256` |
+| `typ` | String | `encedo-attest+jwt` |
+| `kid` | String | Lowercase hex SHA-1 of the signing public key `04‖X‖Y` (40 characters): PPA the SKID of the device certificate, EPA the SKID of the attestation key (as in its certificate / CSR). Equals the decoded SKID of `genuine`. |
+| `jwk` | Object | Signing public key (RFC 7517): `kty` `EC`, `crv` `P-256`, `x` and `y` base64url (32 bytes each). |
+
+```json
+{
+  "alg": "ES256",
+  "typ": "encedo-attest+jwt",
+  "kid": "16019ba7c75d920e498f12a5b77ea950d1ca2904",
+  "jwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "nC5nH5eFaR_NLJ5YNtpyHyyO-5V0L4R6frdJlt2N1-I",
+    "y": "av6YNjpKUsTnevSa6how-5Wp5NjWLFO_4ehXGpAif88"
+  }
+}
+```
+
+**JWT payload** (decoded, claims in this order):
+
+| Name | Type | Description |
+|---|---|---|
+| `iss` | String | `https://attest.encedo.com` |
+| `aud` | String | The request `aud`. |
+| `iat` | Integer | Device clock (unix s) when the payload was started. Counts from power-up until the RTC is set; see `auth.tts`. |
+| `exp` | Integer | `iat` + 300. |
+| `nonce` | String | The request `nonce`, unchanged (standard base64). |
+| `jti` | String | Random UUID v4 from the device TRNG. |
+| `device` | Object | Always present, see below. |
+| `auth` | Object | Login context of the request's token; present whenever a valid token was sent (always on an initialised device). See below. |
+| `key` | Object | Only with `kid`, when the key exists, is not a system record and its public part could be exported. See below. |
+| `pop` | Object | Only with `pop_args`: exactly one of `signature` (base64 raw signature), `mac` (base64 HMAC-SHA256, 32 bytes), `export` (base64 HPKE export, 32 bytes). |
+
+`device`:
+
+| Name | Type | Description |
+|---|---|---|
+| `hwv` | String | `PPA rev 2.2`, `EPA rev 1.0 @<slot>` (position of the chip in the EPA module) or `devboard`. |
+| `fwv` | String | Firmware name, e.g. `Encedo nGINE FW v1.3.1`. |
+| `blv` | String | Bootloader name, e.g. `Encedo Secure Bootloader v2.0.2`. Always present (also when [`GET /api/system/version`](version-and-status.mdx#getSystemVersion) leaves `blv` out). |
+| `assurance` | String | `hard` = PPA, signed inside the secure element; `soft` = EPA, signed with the derived attestation key. |
+| `cc_mode` | Integer | 0 = Common Criteria mode; a set bit = that self-test is disabled (non-CC mode). |
+| `policy` | Array | Device policies that are on, as in [`GET /api/system/config`](configuration.mdx#getSystemConfig): `raw_ecdh_enabled`, `pubkey_in_search`, `pubkey_in_list`. |
+| `fw_cid` | String | CIDv1 (base32) of the firmware release, as `fwc` in `GET /api/system/version`. Release builds only. |
+| `bl_cid` | String | CIDv1 (base32) of the bootloader release, as `blc` in `GET /api/system/version`, when the bootloader footer carries one. |
+
+`auth`:
+
+| Name | Type | Description |
+|---|---|---|
+| `v` | Integer | Version of the login context, `1`. |
+| `iat` | Integer | The token's `iat` (unix s); omitted when the token has none or it is negative. |
+| `age` | Integer | Seconds since the login started, measured on the device uptime (independent of the RTC). Passphrase token: since it was issued. External authenticator token: since the `authreq` was issued by [`POST /api/auth/ext/request`](../authorization/external-authenticator/authentication.mdx#postAuthExtRequest) - an upper bound on the time since the approval in the app. Omitted when the token carries no login uptime or it is later than the current uptime. |
+| `mth` | String | `pwd` = passphrase login ([`POST /api/auth/token`](../authorization/user-authentication.mdx#postAuthToken), `sub` `U` / `M`); `ext` = paired external authenticator (`sub` = the app's KID). |
+| `akid` | String | `ext` only: lowercase hex KID (16 bytes) of the paired authenticator. |
+| `actx` | Object | `ext` only, when the token has one: the authenticator app context copied from the token (e.g. `lock`, `uvm`, `aos`, `app`, `hw`); not interpreted by the device. |
+| `org` | String | The `Origin` header of the login request, when it had one of at most 128 characters. |
+| `tts` | Boolean | `true` when the `trusted_ts` policy is on and the RTC is set: `iat` / `exp` come from a trusted clock. |
+
+`key`:
+
+| Name | Type | Description |
+|---|---|---|
+| `type` | String | Key type, names as in [key creation](../key-management/create-a-key.mdx#postKeymgmtCreate) (`SECP256R1` … `MLDSA87`, `SHA2-256` … `SHA3-512`, `SHA1`, `AES128` / `AES192` / `AES256`). |
+| `pubkey` | Object | Asymmetric keys only. `primary`: base64 public key - NIST curves SEC1 compressed (33 / 49 / 67 bytes); X25519 / X448 / Ed25519 / Ed448 raw 32 / 56 / 32 / 57 bytes; ML-KEM / ML-DSA raw FIPS 203 / 204 encoding. `derived`: ED25519 keys with the ECDH mode only, the X25519 public key derived from it (32 bytes). |
+| `modes` | Array | Always set: `ExDSA`, `ECDH`, `ECDH_RAW` (listed after `ECDH`, which such keys carry too), `HPKE` from the key flags; `MLDSA` / `MLKEM` for PQC keys (an HPKE ML-KEM key lists `HPKE` and `MLKEM`); `HMAC` (SHA2 / SHA3), `OTP` (SHA1), `AES` for symmetric keys. |
+| `properties` | Object | `privatekey` (asymmetric keys only): `false` for a public-key-only import. `derived`: `true` when the key was not generated inside the HEM from its TRNG (derived deterministically, or imported). |
+| `created` | Integer | Creation time (unix s). |
+| `updated` | Integer | Last update time (unix s). |
+| `label` | String | With `include_metadata` only: the ASCII label (up to 64 characters). |
+| `descr` | String | With `include_metadata` and a non-empty description only: base64 of the binary description (up to 128 bytes). |
+| `kid` | String | Lowercase hex KID. |
+
+Example request (SECP256R1 ExDSA key with metadata and a signature PoP, token with scope
+`keymgmt:use:65d73cc0f9e79dfaf2371f97fc5799e4`, HTTPS):
+
+```json
+{
+  "nonce": "kahb5gWnPbLS3e6EVvlqhVqQbbRHI780OUNnQQAJUAY=",
+  "aud": "encedo-cctest-t13",
+  "kid": "65d73cc0f9e79dfaf2371f97fc5799e4",
+  "include_metadata": true,
+  "pop_args": {}
+}
+```
+
+Decoded JWT payload of the reply (PPA, passphrase token; header as above):
+
+```json
+{
+  "iss": "https://attest.encedo.com",
+  "aud": "encedo-cctest-t13",
+  "iat": 1794576183,
+  "exp": 1794576483,
+  "nonce": "kahb5gWnPbLS3e6EVvlqhVqQbbRHI780OUNnQQAJUAY=",
+  "jti": "c5e747b6-822e-4515-8d1f-6cc2f1b1c0f0",
+  "device": {
+    "hwv": "PPA rev 2.2",
+    "fwv": "Encedo nGINE FW v1.3.1",
+    "blv": "Encedo Secure Bootloader v2.0.2",
+    "assurance": "hard",
+    "cc_mode": 0,
+    "policy": ["raw_ecdh_enabled", "pubkey_in_search", "pubkey_in_list"],
+    "fw_cid": "bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3oclgtqy55fbzdi"
+  },
+  "auth": {
+    "v": 1,
+    "iat": 1794576182,
+    "age": 1,
+    "mth": "pwd",
+    "tts": true
+  },
+  "key": {
+    "type": "SECP256R1",
+    "pubkey": {
+      "primary": "Avr0+OGWpKaPRRFRv4O5KEPfFuLs2+vcNmtHyffXueVB"
+    },
+    "modes": ["ExDSA"],
+    "properties": {
+      "privatekey": true,
+      "derived": false
+    },
+    "created": 1794576182,
+    "updated": 1794576182,
+    "label": "T-13 SECP256R1-ExDSA doc",
+    "descr": "Q0NURVNUOlQtMTMgU0VDUDI1NlIxLUV4RFNBIGRvYw==",
+    "kid": "65d73cc0f9e79dfaf2371f97fc5799e4"
+  },
+  "pop": {
+    "signature": "vvfBxndJ40jN7ihSveSdBLodhkvvmYFJr+9gaGlDmG+Cd4QF3H5fitEKtoDpIQsRekEv5gJhCW6c/o7j02J5jA=="
+  }
+}
+```
+
+A device-only request (`{"nonce": "PI7wEP19ltwhMRNt3mvg/ScCK2r8859oDRluWWONH0A=", "aud": "encedo-cctest-t13"}`)
+gives the same payload without `key` and `pop`. On an EPA the header carries the attestation key (for example
+`"kid": "b9d52ac9d87e0fa12fd39a65dd3695713e775228"`), `device.hwv` is `EPA rev 1.0 @<slot>` and
+`device.assurance` is `soft`.
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_SYSTEM_ATTESTATION | LOG_RESULT_OK | 200 (JWT signed) |
+| LOG_TYPE_SYSTEM_ATTESTATION | LOG_RESULT_FAILED | 500 `atecc_6` (signing failed) |
+
+The entry is written only when the signing stage is reached; its data are the token `sub` and the 16-byte binary
+KID (empty without `kid`). Refused requests (400, 401, 403, 409, 418, PoP errors, earlier 500s) are not logged.
+See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [ATT-1. Device only (no kid)](../../crypto-flows/attestation.mdx#fig-attest-1)
+- [ATT-2. Asymmetric key, no PoP](../../crypto-flows/attestation.mdx#fig-attest-2)
+- [ATT-3. Symmetric key](../../crypto-flows/attestation.mdx#fig-attest-3)
+- [ATT-4. PoP signature, ECDSA](../../crypto-flows/attestation.mdx#fig-attest-4)
+- [ATT-5. PoP signature, EdDSA](../../crypto-flows/attestation.mdx#fig-attest-5)
+- [ATT-6. PoP signature, ML-DSA](../../crypto-flows/attestation.mdx#fig-attest-6)
+- [ATT-7. PoP MAC, ECDH](../../crypto-flows/attestation.mdx#fig-attest-7)
+- [ATT-8. PoP MAC, ML-KEM](../../crypto-flows/attestation.mdx#fig-attest-8)
+- [ATT-9. PoP export, HPKE](../../crypto-flows/attestation.mdx#fig-attest-9)
+
+## EPA attestation trust chain
+
+This section explains how a verifier ties an EPA attestation (`device.assurance` = `soft`) to an Encedo-certified
+EPA module. On the HEM itself only the key derivation, the CSR, the comparison of the certificate with the key and
+the signing take place; the rest is done by the module and the Encedo PKI at the production ceremony, and by the
+verifier (for example `attest.encedo.com`) at verification time.
+
+### Why EPA differs from PPA
+
+- A PPA has one ATECC608 secure element per HEM, a device certificate from the Encedo Custody CA, and attests with
+  `assurance: hard`.
+- An EPA module holds several HEM chips (one per slot, 0..15) and **one** ATECC608 secure element for the whole module, reachable
+  only through the module controller. The chips are powered off and erased in normal operation, so each chip
+  derives its attestation key again from the module seed at every bootstrap instead of storing it. EPA
+  attestation is `assurance: soft` and must never be accepted as the PPA tier.
+
+### Parties and keys
+
+| Party | Holds | Role |
+|---|---|---|
+| HEM chip (slot 0..15) | the attestation key (derived from the module seed, the chip, its slot and an `epoch`) and its HEM attestation certificate; in RAM until the initialisation, then in the key repository | signs `genuine` and the attestation JWT; makes the attestation CSR; returns `crt` from `GET /api/system/config/attestation` as a PPA does |
+| Module secure element (ATECC608) | slot 0: the board key; a data slot: the 32-byte module seed. Keys generated in the chip, configuration locked | the board key is certified once by the EPA Custody CA and signs the HEM attestation certificates |
+| Module controller | nothing secret of its own | builds the HEM attestation certificates, sends the bootstrap with them, keeps a copy |
+| Encedo PKI (`pki.encedo.com`) | Root CA → Attestation CA → **EPA Custody CA** (`CA:TRUE`, `pathlen:0`), with CRLs | certifies each board key; revokes a board in its CRL |
+| Verifier (`attest.encedo.com`) | the issued board certificates, the revoked SKIDs, the Encedo PKI and CRLs | verifies an EPA attestation: token, HEM certificate, link to the board, board chain |
+
+### Board certificate (once per module)
+
+The board CSR has the layout of the PPA secure element CSR: subject
+`C=UK, O=Encedo Ltd, CN=#<ATECC serial, 9 bytes hex>`, key = ATECC slot 0 (P-256), SAN otherName `1.3.6.1.4.1.56231.1`, SKID = SHA-1 of `04‖X‖Y` of the slot 0 key.
+The EPA Custody CA signs it with the PPA device-certificate profile: `CA:FALSE`, keyUsage `digitalSignature`
+(critical), AKID, AIA / CDP pointing to the EPA Custody CA at `pki.encedo.com`, validity 1095 days. It chains to
+the Encedo root: board → EPA Custody CA → Attestation CA → Root. Encedo registers it with the verification service
+like a PPA device certificate.
+
+### HEM attestation certificate (per chip and epoch)
+
+1. At the production ceremony the module sends each chip `POST /api/system/config` with `{"att": {"seed", "epoch"}}`;
+   the chip answers `{"att": {"csr"}}` (subject `O=Encedo Limited, OU=EncedoEPA attestation, CN=EPA@<slot>`, SKID =
+   SHA-1 of `04‖X‖Y` of the attestation key). See [Update configuration](configuration.mdx#postSystemConfig).
+2. The module checks the CSR self-signature and builds the certificate below; the board key (ATECC slot 0) signs
+   SHA-256 of the TBSCertificate. The module keeps the certificate.
+3. At every later bootstrap (once per power-up) the module sends `{"att": {"seed", "epoch", "crt"}}`. The chip
+   derives the same key, compares the certificate's key with it and answers `match`; with `match: true` it keeps
+   the certificate and stores it next to the key at the initialisation. From then on
+   `GET /api/system/config/attestation` returns it as `crt`.
+
+No registry of HEM certificates is needed: the board certificate is the anchor.
+
+| Field | Value |
+|---|---|
+| Subject, public key | copied from the HEM CSR |
+| Issuer | the board certificate subject (`C=UK, O=Encedo Ltd, CN=#<serial>`) |
+| Serial | 16 random bytes |
+| Validity | 1095 days from signing |
+| keyUsage | `digitalSignature`, critical |
+| basicConstraints | `CA:FALSE` |
+| SKID | SHA-1 of `04‖X‖Y` of the attestation key: the SKID in `genuine` and the `kid` of the attestation JWT |
+| AKID | keyIdentifier = SKID of the board certificate (SHA-1 of `04‖X‖Y` of ATECC slot 0) |
+| SAN | dNSName = the technical domain of the chip, set by the signer (e.g. `c15.e200452-a1.ence.do`); not the user host name set at the initialisation |
+| Signature | ecdsa-with-SHA256 by the board key |
+
+### The X.509 path is broken on purpose
+
+The HEM certificate names the board as its issuer and is signed by the board key, but the board certificate is
+`CA:FALSE` with keyUsage `digitalSignature` only. A standard path validator therefore refuses the HEM certificate
+(OpenSSL: `invalid CA certificate`, `key usage does not include certificate signing`). This is intended:
+
+- the module holds no CA key, so nothing on the module can issue certificates that a standard verifier accepts
+  under the Encedo root;
+- the signer is still known: the board certificate holds its key, so a verifier that knows the EPA profile can
+  check the link;
+- the HEM certificate can change (a new epoch after an erase or a compromise) while the board certificate stays.
+
+:::warning
+A plain X.509 validation of an EPA HEM attestation certificate must fail. A verifier that accepts it as a normal
+certificate chain is wrong.
+:::
+
+### Verification procedure
+
+For an EPA attestation JWT ([`POST /api/system/config/attestation`](#postSystemConfigAttestation),
+`device.assurance` = `soft`) presented together with `crt` from
+[`GET /api/system/config/attestation`](#getSystemConfigAttestation):
+
+1. Verify the JWT as for PPA: signature with its `jwk`, `kid` = SHA-1 of the `jwk` point, the claims
+   ([Verifying the attestation JWT](#verifying-the-attestation-jwt)).
+2. The public key of `crt` is the `jwk`, and its SKID is not revoked.
+3. `crt` is not issued by an Encedo issuing CA, so the EPA path applies: find the board certificate by the AKID of
+   `crt`; the issuer of `crt` must be the board subject, and the signature of `crt` must verify with the board key.
+4. The board certificate must chain to the Encedo Root through the EPA Custody CA, checked with the CRLs, and must
+   not be revoked.
+
+When all checks pass, `attest.encedo.com` reports `{"status": "valid", "assurance": "soft"}`. The assurance comes
+from the certificate path (EPA Custody CA), never from the token claim; a PPA device certificate from the Custody
+CA gives `hard`. Without `crt`, an EPA token can only be `valid_unverified`, because chip keys are not registered
+individually. A HEM certificate with the board's AKID but signed by another key, a revoked board or a revoked HEM
+SKID gives `invalid` or revoked.
+
+**Revocation.** The soft tier relies on the module: until a board is revoked, its board key can certify further
+HEM attestation keys. A compromised board is revoked in the EPA Custody CA CRL (or by its SKID), which cuts off
+every HEM certificate it signed; a single chip or an old epoch is revoked by the SKID of its attestation key.
+Older epochs are not retired automatically.
+
+### Example (EPA development board, slot 15, epoch 0)
+
+| Item | Value |
+|---|---|
+| Board certificate | `CN=#0123608db27b9997ee`, serial 01, issued by `Encedo EPA Custody CA`, SKID `d1dbb5576a44c5c997566aa519541022c19ffeb8`, SAN `DNS:c15.e200452-a1.ence.do` |
+| HEM certificate | subject `CN=EPA@15`, serial `7d70f80054f5ae80afceefdda056d8ff`, SKID `b9d52ac9d87e0fa12fd39a65dd3695713e775228` (= the JWT header `kid`), AKID `d1dbb5576a44c5c997566aa519541022c19ffeb8` (the board), SAN `DNS:c15.e200452-a1.ence.do`, valid 3 years |
+| HEM | bootstrap with `crt` → `match: true`; after the initialisation the key repository holds the attestation key and its certificate as system records; `GET /api/system/config/attestation` returns the certificate byte for byte |
+| Checks | OpenSSL path board → HEM refused; verifier: JWT + `crt` → `valid`, `soft`; JWT only → `valid_unverified` |

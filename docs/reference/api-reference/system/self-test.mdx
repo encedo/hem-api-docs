@@ -1,0 +1,158 @@
+---
+title: "Self-test"
+description: "Runs the device self-tests on demand (cryptographic known-answer tests, random number generator, temperature, key storage and configuration integrity) and returns their results."
+---
+
+<Roles user master ext />
+
+<Scope main="system:config" />
+
+On an initialised device the token must carry exactly the scope `system:config` (any role). On a device that is not
+initialised no token is needed.
+
+## Run the self-tests
+
+<Endpoint method="GET" path="/api/system/selftest" operationId="getSystemSelftest" />
+
+Re-runs all self-tests, including those disabled at runtime by `cc_mode`, and returns their results together with
+the key storage statistics. The device also runs these tests at power-up and periodically; this call lets a client
+force a run, for example after a suspicious event or before a critical operation, and read the detailed state that
+`GET /api/system/status` only summarises in `fls_state`.
+
+The TRNG, temperature, policy, key storage and configuration integrity (CRC) tests run synchronously within the
+call. The KAT (known-answer test, CAST) runs in a background task: a call made while no KAT is running starts one,
+a call made while one runs does not start another and reports `kat_busy: true`. `fls_state` in the reply is the
+state after this call's synchronous tests; it includes the result of the last finished KAT and every bit set
+earlier since power-up (the state is sticky). Failures of tests disabled by `cc_mode` do not set `fls_state`; they
+are reported in `fls_raw` only.
+
+While the key storage test runs it reads every record under the key storage lock, so key operations wait for it.
+Only one on-demand run is possible at a time: a second call made meanwhile gets 409 at once (it is not queued). A
+power-up or periodic run and an on-demand run wait for each other. The endpoint works over plain HTTP, in both
+builds and in any FLS state except the remote soft brick (503).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "last_selftest_ts": 0,
+  "last_fls_state": 0,
+  "last_entropytest_ts": 1792922000,
+  "last_kat_ts": 1792922000,
+  "fls_state": 0,
+  "selftest_ts": 1792922400,
+  "cc_mode": 0,
+  "fls_raw": 0,
+  "selftests": { "kat": true, "trng": true, "temp": true, "integrity": true },
+  "repo_stats": { "total": 12, "deleted": 1, "invalid": 0, "fragmented": 0, "freeslots": 240 },
+  "se_state": 0
+}
+```
+
+A 200 does not mean that the tests passed: check `fls_state` (0 = no failure) and `fls_raw`.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid, expired or longer than 2048 characters (also on a device that is not
+  initialised).
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The device is initialised and the token does not carry the scope `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress or (PPA) the disks are being formatted. Checked first, before the token.
+- Another on-demand self-test run is in progress. Checked after the token and the scope; retry later.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The reply could not be built (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (software install / disk format) → initialised device: 401 (no token) → 403 (scope) → 409 (run in progress) →
+tests → 200. The busy 409 comes before 401 / 403, the run-in-progress 409 after them.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `last_selftest_ts` | Integer | Unix time of the previous on-demand run; 0 = none since power-up. Times recorded before the RTC was set are based on the uptime and are moved to wall-clock time once it is set. |
+| `last_fls_state` | Integer | FLS state before this run. |
+| `last_entropytest_ts` | Integer | Unix time of the last entropy (TRNG) test. |
+| `last_kat_ts` | Integer | Unix time of the last KAT run. |
+| `kat_busy` | Boolean | Always `true`. Present only when a KAT run was in progress when the call arrived (this call did not start another one). |
+| `fls_state` | Integer | FLS state after this call's synchronous tests (sticky; 0 = no failure). Bits as in [`GET /api/system/status`](version-and-status.mdx#fls-state-bits). |
+| `selftest_ts` | Integer | Unix time of this run. |
+| `cc_mode` | Integer | Runtime tests that are disabled: bit set = disabled (0x01 KAT, 0x02 TRNG, 0x04 temperature, 0x08 integrity); 0 = CC mode. |
+| `fls_raw` | Integer | All failures since power-up, also of the tests disabled by `cc_mode` (those do not set `fls_state`). A configuration CRC failure is not included; it sets `0x08` in `fls_state` only. |
+| `selftests` | Object | One Boolean per test: `kat`, `trng`, `temp`, `integrity`. `true` = the test runs at runtime and sets the FLS state; `false` = disabled by `cc_mode`. |
+| `repo_stats` | Object | Key storage statistics, refreshed by the key storage test on an initialised device. Broken ranges of a broken key chain (`"keystore": "broken"` in the status) are skipped and not counted. |
+| `repo_stats.total` | Integer | Live records that pass their check. |
+| `repo_stats.deleted` | Integer | Deleted records (space reclaimable by a [storage reclaim](storage-reclaim.mdx)). |
+| `repo_stats.invalid` | Integer | Records that do not verify. |
+| `repo_stats.fragmented` | Integer | Space of the deleted records as an integer percentage of the space of all walked records (0 when nothing was walked). |
+| `repo_stats.freeslots` | Integer | Free 32-byte chunks after the end of the key log. |
+| `se_state` | Integer | PPA only: state of the secure element. |
+
+:::note Changed in 1.3
+- An initialised device requires the scope `system:config` (1.2.2: any valid token).
+- A call while another on-demand run is in progress gets 409 (it was queued).
+- New fields `cc_mode`, `fls_raw` and `selftests`.
+- 1.3.1: 409 while a software install runs or the disks are formatted.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:config` |
+| LOG_TYPE_SELFTEST_PASSED | LOG_RESULT_OK | 200, FLS state 0 after the run |
+| LOG_TYPE_SELFTEST_PASSED | LOG_RESULT_FAILED | 200, FLS state not 0 after the run |
+| LOG_TYPE_KEY_INTEGRITY_ERROR | LOG_RESULT_OK | Key storage test passed (initialised device) |
+| LOG_TYPE_KEY_INTEGRITY_ERROR | LOG_RESULT_FAILED | A key storage record does not verify (initialised device) |
+| LOG_TYPE_TRNG_FAILED | LOG_RESULT_OK | TRNG test failed |
+| LOG_TYPE_NON_SECURE_STATE | LOG_RESULT_OK | The FLS state changed from 0 to non-zero |
+
+The subject of `LOG_TYPE_SELFTEST_PASSED` is the token `sub` on an initialised device and empty on a device that is
+not initialised; the entries written by the tests themselves have no subject. Both `LOG_TYPE_KEY_INTEGRITY_ERROR`
+entries carry the key storage state as data: six uint32 little-endian counters (total, deleted, invalid, free
+32-byte chunks, broken ranges, chunks in the broken ranges; 1.3.1).

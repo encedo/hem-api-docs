@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" class="flow" viewBox="0 0 1120 300" role="img" aria-label="Genuine token with the caller nonce: token text nonce.SKID.TS is hashed with SHA-256 and signed by slot 0; the certificate is returned too."><defs><marker id="gen2-pub" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk pub" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen2-sec" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk sec" d="M0,0 L10,5 L0,10 z"></path></marker><marker id="gen2-out" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path class="mk out" d="M0,0 L10,5 L0,10 z"></path></marker></defs>
+<rect class="lane" x="0" y="0" width="230" height="300" rx="6"></rect>
+<text class="lh" x="115" y="19" text-anchor="middle">Request</text><text class="ls" x="115" y="32" text-anchor="middle">URL path</text>
+<rect class="lane" x="250" y="0" width="640" height="300" rx="6"></rect>
+<text class="lh" x="570" y="19" text-anchor="middle">HEM</text><text class="ls" x="570" y="32" text-anchor="middle">inside the device</text>
+<rect class="lane" x="910" y="0" width="210" height="300" rx="6"></rect>
+<text class="lh" x="1015" y="19" text-anchor="middle">Response 200</text><text class="ls" x="1015" y="32" text-anchor="middle">JSON fields</text>
+<line class="bnd" x1="240" y1="4" x2="240" y2="296"></line>
+<line class="bnd" x1="900" y1="4" x2="900" y2="296"></line>
+<text class="bl" x="240" y="292" text-anchor="middle" transform="rotate(-90 240 292)" dy="-4">TLS</text>
+<rect class="box key" x="265" y="44" width="170" height="56" rx="4"></rect>
+<text class="bt" x="350" y="69" text-anchor="middle">SE slot 0</text>
+<text class="bs" x="350" y="84" text-anchor="middle">device key d<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan>, Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan></text>
+<rect class="box " x="470" y="44" width="200" height="56" rx="4"></rect>
+<text class="bt" x="570" y="69" text-anchor="middle">SKID</text>
+<text class="bs" x="570" y="84" text-anchor="middle">SHA-1(04 ‖ X ‖ Y of Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan>)</text>
+<polyline class="ln pub" points="435,72 470,72" marker-end="url(#gen2-pub)"></polyline>
+<text class="al pub" x="452" y="66" text-anchor="middle">Q<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan></text>
+<rect class="box " x="470" y="120" width="200" height="56" rx="4"></rect>
+<text class="bt" x="570" y="145" text-anchor="middle">RTC</text>
+<text class="bs" x="570" y="160" text-anchor="middle">T = ⟨now + 60⟩, decimal</text>
+<rect class="box " x="700" y="44" width="180" height="132" rx="4"></rect>
+<text class="bt" x="790" y="92" text-anchor="middle">ECDSA P-256 (SE)</text>
+<text class="bs" x="790" y="107" text-anchor="middle">t = nonce.SKID.TS</text>
+<text class="bs" x="790" y="122" text-anchor="middle">h = SHA-256(t)</text>
+<text class="bs" x="790" y="137" text-anchor="middle">SIG = r ‖ s, 64 B</text>
+<polyline class="ln pub" points="670,72 700,72" marker-end="url(#gen2-pub)"></polyline>
+<polyline class="ln pub" points="670,148 700,148" marker-end="url(#gen2-pub)"></polyline>
+<polyline class="ln sec" points="350,100 350,206 760,206 760,176" marker-end="url(#gen2-sec)"></polyline>
+<text class="al sec" x="356" y="200" text-anchor="start">d<tspan class="ss" dy="3.5">dev</tspan><tspan dy="-3.5">​</tspan></text>
+<rect class="box " x="265" y="222" width="170" height="52" rx="4"></rect>
+<text class="bt" x="350" y="245" text-anchor="middle">SE certificate slots</text>
+<text class="bs" x="350" y="260" text-anchor="middle">device X.509, DER</text>
+<polyline class="ln out" points="435,248 920,248" marker-end="url(#gen2-out)"></polyline>
+<rect class="box chip " x="12" y="140" width="206" height="48" rx="4"></rect>
+<text class="bt" x="115" y="153.5" text-anchor="middle">nonce</text>
+<text class="bs" x="115" y="168.5" text-anchor="middle">path segment, base64url</text>
+<text class="bs" x="115" y="183.5" text-anchor="middle">no padding, 32..64 B</text>
+<polyline class="ln pub" points="218,164 455,164 455,188 820,188 820,176" marker-end="url(#gen2-pub)"></polyline>
+<text class="al pub" x="814" y="186" text-anchor="end">nonce</text>
+<polyline class="ln out" points="880,110 920,110" marker-end="url(#gen2-out)"></polyline>
+<rect class="box chip out " x="920" y="84" width="188" height="52" rx="4"></rect>
+<text class="bt" x="1014" y="99.5" text-anchor="middle">genuine</text>
+<text class="bs" x="1014" y="114.5" text-anchor="middle">nonce.SKID.TS.SIG</text>
+<text class="bs" x="1014" y="129.5" text-anchor="middle">TS = base64(T)</text>
+<rect class="box chip out " x="920" y="226" width="188" height="44" rx="4"></rect>
+<text class="bt" x="1014" y="237.5" text-anchor="middle">crt</text>
+<text class="bs" x="1014" y="252.5" text-anchor="middle">base64 DER</text>
+<text class="bs" x="1014" y="267.5" text-anchor="middle">provisioned chip</text>
+</svg>

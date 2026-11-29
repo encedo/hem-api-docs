@@ -1,0 +1,227 @@
+---
+title: "ExDSA"
+description: "Crypto flows of ExDSA sign, ExDSA verify: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigSign1 from './figures/fig-sign-1.svg';
+import FigSign2 from './figures/fig-sign-2.svg';
+import FigSign3 from './figures/fig-sign-3.svg';
+import FigSign4 from './figures/fig-sign-4.svg';
+import FigSign5 from './figures/fig-sign-5.svg';
+import FigSign6 from './figures/fig-sign-6.svg';
+import FigSign7 from './figures/fig-sign-7.svg';
+import FigVerify1 from './figures/fig-verify-1.svg';
+import FigVerify2 from './figures/fig-verify-2.svg';
+import FigVerify3 from './figures/fig-verify-3.svg';
+
+<AnnexLegend />
+
+## ExDSA sign {/* #annex-sign */}
+
+ECDSA on P-256, P-384, P-521 and secp256k1 (SIGN-1, SIGN-2) and EdDSA on Ed25519 and Ed448 in all RFC 8032 variants (SIGN-3 … SIGN-7). `kid` must be an asymmetric private key with the `ExDSA` flag; another key (also a PQC key) → 400, an unknown `kid` → 404. `alg` must fit the key curve (checked after the key lookup), otherwise 400. `ctx` and `det` are validated in every variant, also where they are ignored (empty or bad base64 `ctx`, non-boolean `det` → 400). Access: token scope exactly `keymgmt:use:<kid>`, role `M` refused, TLS.
+
+dom2(f, c) = "SigEd25519 no Ed25519 collisions" ‖ octet(f) ‖ octet(len(c)) ‖ c; dom4(f, c) = "SigEd448" ‖ octet(f) ‖ octet(len(c)) ‖ c (RFC 8032 §2); f = 1 for the pre-hashed (ph) variants, otherwise 0.
+
+Endpoint: [`POST /api/crypto/exdsa/sign`](../api-reference/cryptography-operations/exdsa.mdx#postCryptoExdsaSign)
+
+### SIGN-1. ECDSA, the HEM hashes the message {/* #fig-sign-1 */}
+
+Hash-and-sign. H is chosen by `alg` and is independent of the curve (for example SHA-512 on P-256 is allowed).
+
+<AnnexFigure svg={FigSign1} caption={"ECDSA sign, hash inside: e = H(msg), the nonce k from the DRBG or RFC 6979, signature r || s."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d: stored private key on P-256, P-384, P-521 or secp256k1 with the `ExDSA` flag; 32 hex |
+| `alg` | `SHA256WithECDSA` / `SHA384WithECDSA` / `SHA512WithECDSA`: H = SHA-256 / 384 / 512 |
+| `msg` | the message, 1..2048 B |
+| `det` | bool, default false: `true` = nonce k from RFC 6979 (same key and digest → same signature) |
+
+| Response field | Value |
+|---|---|
+| `sign` | r ‖ s, big-endian, each zero-padded to the curve size: 64 / 96 / 132 / 64 B (IEEE P1363, JWS ES256/384/512, PKCS#11 `CKM_ECDSA`) |
+
+**Leaves: the signature. Stays: d, k.**
+
+### SIGN-2. ECDSA of a digest (prehashed) {/* #fig-sign-2 */}
+
+The caller hashes (SHA-2, SHA-3, Keccak-256 for Ethereum, …) and sends the digest, as PKCS#11 `CKM_ECDSA`, OpenSSH or cosign do. With `det` the RFC 6979 HMAC hash follows the digest length, so it must be 32, 48 or 64 B.
+
+<AnnexFigure svg={FigSign2} caption={"ECDSA sign of a digest made by the caller: msg is e itself, truncated to the bit length of n; nonce from the DRBG or RFC 6979."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | d: stored private key on P-256, P-384, P-521 or secp256k1 with the `ExDSA` flag; 32 hex |
+| `alg` | `ECDSA` |
+| `msg` | e, the digest, 20..64 B (with `det`: 32 / 48 / 64 B), another length → 400; a digest longer than the curve order is truncated |
+| `det` | bool, default false: `true` = nonce k from RFC 6979 (same key and digest → same signature) |
+
+| Response field | Value |
+|---|---|
+| `sign` | r ‖ s, big-endian, each zero-padded to the curve size: 64 / 96 / 132 / 64 B (IEEE P1363, JWS ES256/384/512, PKCS#11 `CKM_ECDSA`) |
+
+**Leaves: the signature. Stays: d, k.**
+
+### SIGN-3. Ed25519 (pure) {/* #fig-sign-3 */}
+
+Plain Ed25519 as in SSH, JWS EdDSA, age and most libraries. Deterministic: same key and message → same signature.
+
+<AnnexFigure svg={FigSign3} caption={"SIGN-3. Ed25519 (pure): signature = Ed25519-Sign(s, msg)."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: stored Ed25519 private key (seed, RFC 8032) with the `ExDSA` flag; 32 hex |
+| `alg` | `Ed25519` |
+| `msg` | the message, 1..2048 B |
+| `ctx` | ignored (still validated: empty or bad base64 → 400) |
+| `det` | ignored: EdDSA is deterministic |
+
+| Response field | Value |
+|---|---|
+| `sign` | σ, 64 B |
+
+**Leaves: σ. Stays: s.**
+
+### SIGN-4. Ed25519ctx {/* #fig-sign-4 */}
+
+Ed25519 with a context string: a signature for one context does not verify in another. `ctx` is required here (absent → 400), as RFC 8032 §5.1 asks for a non-empty context.
+
+<AnnexFigure svg={FigSign4} caption={"SIGN-4. Ed25519ctx: signature = Sign(s, dom2(0, ctx) || msg)."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: stored Ed25519 private key (seed, RFC 8032) with the `ExDSA` flag; 32 hex |
+| `alg` | `Ed25519ctx` |
+| `msg` | the message, 1..2048 B |
+| `ctx` | context, 1..255 B, **required**: absent → 400, empty string → 400 |
+| `det` | ignored: EdDSA is deterministic |
+
+| Response field | Value |
+|---|---|
+| `sign` | σ, 64 B |
+
+**Leaves: σ. Stays: s.**
+
+### SIGN-5. Ed25519ph {/* #fig-sign-5 */}
+
+Pre-hashed Ed25519: the HEM hashes `msg` with SHA-512 and signs the hash with the ph flag.
+
+<AnnexFigure svg={FigSign5} caption={"SIGN-5. Ed25519ph: signature = Sign(s, dom2(1, ctx) || SHA-512(msg))."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: stored Ed25519 private key (seed, RFC 8032) with the `ExDSA` flag; 32 hex |
+| `alg` | `Ed25519ph` |
+| `msg` | the message, 1..2048 B |
+| `ctx` | context, 1..255 B, empty string → 400; absent = empty |
+| `det` | ignored: EdDSA is deterministic |
+
+| Response field | Value |
+|---|---|
+| `sign` | σ, 64 B |
+
+**Leaves: σ. Stays: s.**
+
+### SIGN-6. Ed448 {/* #fig-sign-6 */}
+
+Ed448 always carries a (possibly empty) context.
+
+<AnnexFigure svg={FigSign6} caption={"SIGN-6. Ed448: signature = Sign(s, dom4(0, ctx) || msg)."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: stored Ed448 private key (seed, RFC 8032) with the `ExDSA` flag; 32 hex |
+| `alg` | `Ed448` |
+| `msg` | the message, 1..2048 B |
+| `ctx` | context, 1..255 B, empty string → 400; absent = empty |
+| `det` | ignored: EdDSA is deterministic |
+
+| Response field | Value |
+|---|---|
+| `sign` | σ, 114 B |
+
+**Leaves: σ. Stays: s.**
+
+### SIGN-7. Ed448ph {/* #fig-sign-7 */}
+
+Pre-hashed Ed448: the HEM hashes `msg` with SHAKE256 to 64 B and signs it with the ph flag.
+
+<AnnexFigure svg={FigSign7} caption={"SIGN-7. Ed448ph: signature = Sign(s, dom4(1, ctx) || SHAKE256(msg, 64))."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | s: stored Ed448 private key (seed, RFC 8032) with the `ExDSA` flag; 32 hex |
+| `alg` | `Ed448ph` |
+| `msg` | the message, 1..2048 B |
+| `ctx` | context, 1..255 B, empty string → 400; absent = empty |
+| `det` | ignored: EdDSA is deterministic |
+
+| Response field | Value |
+|---|---|
+| `sign` | σ, 114 B |
+
+**Leaves: σ. Stays: s.**
+
+## ExDSA verify {/* #annex-verify */}
+
+ECDSA and EdDSA verification with a stored key pair or an imported public key; the key must carry the `ExDSA` flag (another key, also a PQC key → 400; an unknown `kid` → 404). An invalid signature is 200 with `verified: false`. An ECDSA `sign` of the wrong length is 400, an EdDSA `sign` of the wrong length is `verified: false`. Access: token scope exactly `keymgmt:use:<kid>`, role `M` refused, TLS.
+
+Endpoint: [`POST /api/crypto/exdsa/verify`](../api-reference/cryptography-operations/exdsa.mdx#postCryptoExdsaVerify)
+
+### VER-1. ECDSA, the HEM hashes the message {/* #fig-verify-1 */}
+
+Inverse of [SIGN-1](#fig-sign-1). DER signatures are not accepted.
+
+<AnnexFigure svg={FigVerify1} caption={"ECDSA verify with the hash inside: e = H(msg), r || s checked against Q."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | Q: stored P-256 / P-384 / P-521 / secp256k1 key with the `ExDSA` flag, a key pair or an imported public key; 32 hex |
+| `alg` | as in SIGN-1 |
+| `msg` | the message, 1..2048 B |
+| `sign` | r ‖ s, exactly 2 × the curve size (64 / 96 / 132 / 64 B); another length → 400 |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` / `false` |
+
+**Leaves: one bit.**
+
+### VER-2. ECDSA of a digest (prehashed) {/* #fig-verify-2 */}
+
+Inverse of [SIGN-2](#fig-sign-2).
+
+<AnnexFigure svg={FigVerify2} caption={"ECDSA verify of a digest: msg is e itself; r || s checked against Q."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | Q, as in [VER-1](#fig-verify-1); 32 hex |
+| `alg` | `ECDSA` |
+| `msg` | e, the digest, 20..64 B, another length → 400 |
+| `sign` | r ‖ s, exactly 2 × the curve size (64 / 96 / 132 / 64 B); another length → 400 |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` / `false` |
+
+**Leaves: one bit.**
+
+### VER-3. EdDSA, all variants {/* #fig-verify-3 */}
+
+Inverse of [SIGN-3](#fig-sign-3) … [SIGN-7](#fig-sign-7): the same `alg` and `ctx` as for signing. `Ed25519ctx` requires `ctx` (absent → 400), as in signing.
+
+<AnnexFigure svg={FigVerify3} caption={"EdDSA verify for all five RFC 8032 variants with the public key A of the stored key."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | A: stored Ed25519 / Ed448 key with the `ExDSA` flag, key pair or imported; 32 hex |
+| `alg` | the variant, as in SIGN-3 … SIGN-7; must fit the curve |
+| `msg` | the message, 1..2048 B |
+| `sign` | σ: 64 B (Ed25519), 114 B (Ed448); another length → `verified: false` (not 400); over 148 B → 400 |
+| `ctx` | 1..255 B, must equal the signing context: required for `Ed25519ctx` (absent → 400); optional for `Ed25519ph`, `Ed448`, `Ed448ph` (absent = empty); ignored for pure `Ed25519` |
+
+| Response field | Value |
+|---|---|
+| `verified` | `true` / `false` |
+
+**Leaves: one bit.**

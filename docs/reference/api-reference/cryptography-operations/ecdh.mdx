@@ -1,0 +1,299 @@
+---
+title: "ECDH"
+description: "Computes the ECDH shared secret of a stored private key and a peer public key and returns it raw, hashed or expanded with HKDF."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+`<KID>` is the Key ID of the local private key `kid`, 32 hex characters, spelled exactly as in the request (the
+comparison is case-sensitive). No scope is needed for the peer key `ext_kid`. The token may carry up to 8 scope
+values; one of them must match exactly. A master token (role `M`) is refused even with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+All binary fields (`pubkey`, `hkdf_salt`, `hkdf_ctx`, the reply) are strict base64 (RFC 4648 §4, `+/` alphabet
+with `=` padding, no whitespace, never base64url). See [Encoding](../../../preliminary/protocol.md#encoding).
+:::
+
+## Compute an ECDH shared secret
+
+<Endpoint method="POST" path="/api/crypto/ecdh" operationId="postCryptoEcdh" />
+
+Runs one key agreement between the stored private key `kid` and a peer public key, and returns the result. The peer
+key is either a key stored in the device (`ext_kid`, for example a public key imported with
+[Import a key](../key-management/import-a-key.mdx#postKeymgmtImport)) or a raw public key sent in the request
+(`pubkey`). One of the two is required; when both are sent, `ext_kid` is used (the base64 and the 70-byte limit of `pubkey`
+are still checked).
+Supported curves: P-256, P-384, P-521, secp256k1, X25519, X448, and Ed25519 keys with mode `ECDH`, which are used as
+X25519 ([ECDH-5](../../crypto-flows/ecdh.mdx#fig-ecdh-5)). The peer must be on the same curve; an X25519 or Ed25519
+`kid` accepts an X25519 or an Ed25519 (with `ECDH`) `ext_kid`.
+
+`alg` selects what is returned from the shared secret Z:
+
+- **HKDF** (`HKDF-SHA2-256` / `-384` / `-512`, recommended): HKDF (RFC 5869) with Z as input keying material,
+  `hkdf_salt` as salt and `hkdf_ctx` as info, used as they are (no internal label), `hkdf_len` bytes of output. The
+  peer computes the same value with any standard HKDF ([ECDH-3](../../crypto-flows/ecdh.mdx#fig-ecdh-3)). With
+  `hkdf_args` one agreement gives up to 8 outputs with different salt / info / length, for example all keys of a
+  handshake; the reply then has `hkdf` instead of `ecdh` ([ECDH-4](../../crypto-flows/ecdh.mdx#fig-ecdh-4)).
+- **Digest** (`SHA2-*`, `SHA3-*`): one hash over Z, no salt or context
+  ([ECDH-2](../../crypto-flows/ecdh.mdx#fig-ecdh-2)).
+- **Raw** (no `alg`): Z itself, for a KDF run by the client ([ECDH-1](../../crypto-flows/ecdh.mdx#fig-ecdh-1)). This
+  is allowed only when the device was initialised with the policy `raw_ecdh_enabled`
+  ([`cfg.policy`](../authorization/initialisation.mdx#postAuthInit)) **or** the key `kid` has the flag `ECDH_RAW`
+  (created or derived with mode `ECDH_RAW` or `ECDH_RAW,ExDSA`, see
+  [Create a key](../key-management/create-a-key.mdx#possible-mode-values)); otherwise 403.
+
+Z is the x-coordinate of the shared point, big-endian, for P-256, P-384, P-521 and secp256k1 (SEC 1, all of
+cofactor 1), and the RFC 7748 output, little-endian, for X25519 and X448. For X25519 and X448 a low-order peer point
+(all-zero Z) is refused with 400.
+
+:::warning
+The raw-secret rule needs the key type, so it is checked **after** the agreement: a missing peer key (400), an
+unknown key (404) or an unsuitable key (400) is reported first, and the computed Z is wiped before the 403. Raw Z of
+an `ECDH_RAW` key lets its holder recompute everything derived from the same key pair (keys made with
+[derive](../key-management/derive-a-key.mdx#postKeymgmtDerive), HMAC and cipher operations with this peer). Use
+`ECDH_RAW` only for keys that need it (for example a key ceremony) and prefer an `HKDF-*` `alg` otherwise.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | The local private key, 32 hex characters (either case; the scope must use the same spelling). A private key with the `ECDH` flag: P-256, P-384, P-521, secp256k1, X25519, X448, or Ed25519 with `ECDH` (modes `ECDH_RAW` / `ECDH_RAW,ExDSA` include `ECDH`). Another key (also an HPKE-only key or a public key) → 400 after the lookup. |
+| `ext_kid` | String | Peer public key stored in the device, 32 hex characters. Must have the `ECDH` flag and the curve of `kid` (X25519 and Ed25519 with `ECDH` are interchangeable). Used when both peer fields are sent. Not a string or not 32 hex → 400. |
+| `pubkey` | String | Raw peer public key, strict base64 of at most 70 bytes; used when `ext_kid` is absent. Decoded length per curve of `kid`: P-256 / secp256k1 33 bytes, P-384 49 bytes, P-521 67 bytes (compressed X9.63 point, validated on the curve); X25519 and Ed25519 `kid` 32 bytes (X25519 u-coordinate, little-endian, not an Ed25519 point); X448 56 bytes. When `ext_kid` wins, only the base64 and the 70-byte limit are checked. |
+| `alg` | String | Post-processing of Z, see [Possible `alg` values](#possible-alg-values). Absent: raw Z (policy `raw_ecdh_enabled` or an `ECDH_RAW` key, otherwise 403). Not a string, empty, longer than 13 characters, not printable or another value → 400. |
+| `hkdf_salt` | String | HKDF salt, strict base64 of 1..128 bytes; absent = no salt (RFC 5869: a block of zero bytes). Read only with an `HKDF-*` `alg`, otherwise ignored (not validated). |
+| `hkdf_ctx` | String | HKDF info, strict base64 of 1..128 bytes, used as is; absent = empty info. Must not decode to a value starting with `encedo-` (reserved for the device's own labels, 400). Read only with an `HKDF-*` `alg`, otherwise ignored. |
+| `hkdf_len` | Integer | HKDF output length in bytes, 16..128; default 32 / 48 / 64 for `HKDF-SHA2-256` / `-384` / `-512`. Not an integer (also a fraction) or out of range → 400. Read only with an `HKDF-*` `alg`, otherwise ignored. |
+| `hkdf_args` | Array | Batch HKDF: 1..8 objects `{"hkdf_salt", "hkdf_ctx", "hkdf_len"}`, every member optional with the rules of the single fields. One agreement, then one HKDF per item with the hash of `alg`; the reply has `hkdf` and never Z. Needs an `HKDF-*` `alg` (also when `alg` is absent → 400) and cannot be combined with the single `hkdf_salt` / `hkdf_ctx` / `hkdf_len`. Everything is validated before anything is derived. |
+
+Unknown fields are ignored; a known optional field sent with a wrong JSON type (also `null`) gives 400, except the
+single `hkdf_*` fields without an `HKDF-*` `alg`, which are not read at all.
+
+#### Request examples
+
+HKDF-SHA2-256 over Z with a raw X25519 peer key:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "pubkey": "hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=",
+  "alg": "HKDF-SHA2-256",
+  "hkdf_salt": "c2FsdA==",
+  "hkdf_ctx": "Y29udGV4dA==",
+  "hkdf_len": 32
+}
+```
+
+Two HKDF outputs (an encryption and a MAC key) from one agreement with a stored peer key:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "alg": "HKDF-SHA2-512",
+  "hkdf_args": [
+    { "hkdf_ctx": "ZW5j", "hkdf_len": 32 },
+    { "hkdf_ctx": "bWFj", "hkdf_len": 64 }
+  ]
+}
+```
+
+SHA2-256 digest of Z with a raw P-256 peer key (compressed point):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "pubkey": "A9lp/dOh7WYhlVU2HINW8vEUtEWhlQe7DqDsbf2CluRD",
+  "alg": "SHA2-256"
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "ecdh": "hKnO8xg9Yoes0fYbQGWKr9T5HkNojbLX/CFGa5C12v8="
+}
+```
+
+With `hkdf_args`:
+
+```json
+{
+  "hkdf": [
+    "Y4it0vccQWaLsNX6H0RpjrPY/SJHbJG22wAlSm+Uud4=",
+    "bpO43QInTHGWu+AFKk90mb7jCC1Sd5zB5gswVXqfxOkOM1h9osfsETZbgKXK7xQ5XoOozfIXPGGGq9D1Gj9kiQ=="
+  ]
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the agreement (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `alg` is present but not a string or not one of the [listed values](#possible-alg-values).
+- `ext_kid` is present but not a string or not 32 hex characters.
+- `pubkey` is present but not a string, not strict base64 or longer than 70 bytes decoded.
+- With an `HKDF-*` `alg`: `hkdf_salt` or `hkdf_ctx` is not a string, empty, not strict base64 or longer than 128
+  bytes decoded; `hkdf_ctx` starts with `encedo-`; `hkdf_len` is not an integer in 16..128.
+- `hkdf_args` is not an array, is empty or has more than 8 items, an item is not an object or has an invalid
+  member, it is sent without an `HKDF-*` `alg` (also with no `alg`), or together with a single `hkdf_*` field.
+- Neither `ext_kid` nor `pubkey` is sent (also without `alg`).
+
+Rejected by the agreement (audit result FAILED):
+
+- `kid` is not a private key with `ECDH` (for example an ECDSA key created with mode `ExDSA` only, an HPKE-only key,
+  a symmetric key or a public key).
+- `ext_kid` has no `ECDH` flag or is on another curve.
+- `pubkey` has the wrong length for the curve of `kid` or is not a valid point; for X25519 / X448 also a low-order
+  point (all-zero Z).
+
+Request level: `Content-Length` is 0, not a plain decimal number or repeated with a different value; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed); on EPA, a body not sent as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`). Audit `LOG_TYPE_FAILED_SCOPE_CHECK` with
+  the required scope.
+- No `alg` (raw Z requested), the device was not initialised with the policy `raw_ecdh_enabled` and `kid` has no
+  `ECDH_RAW` flag. Checked after a successful agreement; Z is wiped. Audit `LOG_TYPE_FAILED_SCOPE_CHECK` with data
+  `raw_ecdh_enabled`. Send an `alg` instead.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid` (also a read error of the key storage).
+- The `ext_kid` key could not be loaded, for any reason: not found, and also the key storage not ready or a read
+  error (always 404 for `ext_kid`).
+- A query string or any suffix was added to the path (exact route); on PPA also a POST to this path that is not
+  sent as `application/json` (it is treated as a file upload).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The shared-secret computation, the hash or the HKDF failed (also with `hkdf_args`).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when `kid` is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the peer key or the converted Ed25519 key, or an internal buffer is too small.
+- With `hkdf_args`: the output array could not be built.
+- Out of memory for the reply (not logged), or the reply could not be encoded (the audit entry with result OK is
+  already written).
+- Request level: no memory for the copy of the path or (plain HTTP only, a body of 2912 bytes or more) for the body buffer.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`alg` → `ext_kid` → `pubkey` → with `HKDF-*`: `hkdf_salt` →
+`hkdf_ctx` → `hkdf_len` → `hkdf_args`) → 400 (no peer key) → key lookup and agreement (404 / 409 / 400 / 406 / 500)
+→ digest / HKDF (406 / 500) → without `alg`: raw-secret policy (403) → 200.
+
+</details>
+
+#### Possible `alg` values
+
+| Value | Output (`ecdh`, or each `hkdf` item) |
+|---|---|
+| SHA2-256 | SHA2-256(Z), 32 bytes |
+| SHA2-384 | SHA2-384(Z), 48 bytes |
+| SHA2-512 | SHA2-512(Z), 64 bytes |
+| SHA3-256 | SHA3-256(Z), 32 bytes |
+| SHA3-384 | SHA3-384(Z), 48 bytes |
+| SHA3-512 | SHA3-512(Z), 64 bytes |
+| HKDF-SHA2-256 | HKDF with SHA-256 over Z, `hkdf_len` bytes (default 32) |
+| HKDF-SHA2-384 | HKDF with SHA-384 over Z, `hkdf_len` bytes (default 48) |
+| HKDF-SHA2-512 | HKDF with SHA-512 over Z, `hkdf_len` bytes (default 64) |
+
+Without `alg` the reply is Z itself (raw-secret rule above): 32 bytes for P-256, secp256k1 and X25519, 48 bytes for
+P-384, 66 bytes for P-521, 56 bytes for X448.
+
+#### Response data for successful operation
+
+Exactly one of the two fields is present.
+
+| Name | Type | Description |
+|---|---|---|
+| `ecdh` | String | Without `hkdf_args`: raw Z, its digest (32 / 48 / 64 bytes) or `hkdf_len` bytes of HKDF output, base64. |
+| `hkdf` | Array | With `hkdf_args`: the HKDF outputs as base64 strings, in the order of the items. Z is never returned. |
+
+:::note Changed in 1.3
+- New `alg` values `HKDF-SHA2-256` / `-384` / `-512` with `hkdf_salt`, `hkdf_ctx`, `hkdf_len`, and the batch
+  `hkdf_args` with the reply `hkdf`.
+- Raw Z (no `alg`) needs the device policy `raw_ecdh_enabled` (1.2.2: always returned);
+  since 1.3.1 a key with the flag `ECDH_RAW` is allowed too, and the rule is checked after the agreement, so the
+  agreement's own errors come first (1.3.0: 403 right after the format checks). The 403 is logged as
+  `LOG_TYPE_FAILED_SCOPE_CHECK`.
+- Status codes cleaned up: a missing peer key or an unsuitable key is 400 and an unknown key 404; low-order
+  X25519 / X448 peer points are refused (400).
+- The scope must match `keymgmt:use:<kid>` exactly.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_ECDH | LOG_RESULT_OK | 200 (written after the reply is allocated: a 500 for the reply allocation is not logged); data: the KID |
+| LOG_TYPE_CRYPTO_ECDH | LOG_RESULT_FAILED | 400, 404, 406, 409 or 500 from the agreement, digest or HKDF |
+| LOG_TYPE_CRYPTO_ECDH | LOG_RESULT_ERROR | 400 before the agreement |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 scope / role; data: the required scope `keymgmt:use:<kid>` |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403 raw secret refused; data: `raw_ecdh_enabled` (no `LOG_TYPE_CRYPTO_ECDH` entry) |
+
+401, 409 (device state) and 418 are not logged. See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [ECDH-1. Raw shared secret](../../crypto-flows/ecdh.mdx#fig-ecdh-1)
+- [ECDH-2. Digest of the shared secret](../../crypto-flows/ecdh.mdx#fig-ecdh-2)
+- [ECDH-3. HKDF over the shared secret](../../crypto-flows/ecdh.mdx#fig-ecdh-3)
+- [ECDH-4. Several HKDF outputs from one ECDH](../../crypto-flows/ecdh.mdx#fig-ecdh-4)
+- [ECDH-5. Ed25519 key used for ECDH](../../crypto-flows/ecdh.mdx#fig-ecdh-5)

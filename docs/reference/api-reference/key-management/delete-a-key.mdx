@@ -1,0 +1,147 @@
+---
+title: "Delete a key"
+description: "Deletes a record of any type from the key storage, including the system records and the pairing records of authenticator apps."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:del" />
+
+The token must carry exactly the scope `keymgmt:del`; a master token (role `M`) is refused even with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+:::
+
+## Delete a key
+
+<Endpoint method="DELETE" path="/api/keymgmt/delete/{kid}" operationId="deleteKeymgmtDeleteKid" />
+
+Deletes the record with the given KID from the key storage. The key can no longer be used by any operation and
+cannot be recovered: a deleted private or secret key is gone for good (a public key can be
+[imported](import-a-key.mdx#postKeymgmtImport) again). The figure
+[DELETE-1](../../crypto-flows/key-management.mdx#fig-delete-1) shows the flow.
+
+Every record carrying the KID is wiped, also a second copy left behind by an [update](update-a-key.mdx#postKeymgmtUpdate)
+that a reset interrupted. The wiped record is overwritten in flash (key material, label and description) except for
+its first 16 bytes (the record length and the start of the encrypted record), which stay until the next
+[storage reclaim](../system/storage-reclaim.mdx#getSystemDefragStart). The space of a deleted record is not reused
+until that reclaim; `deleted` in [List the keys](list-the-keys.mdx#getKeymgmtList) counts these holes.
+
+:::warning Any record can be deleted
+There is no read-only protection here (unlike [update](update-a-key.mdx#postKeymgmtUpdate)). Check the `type` and
+`descr` of a record (with [Get a public key](get-a-public-key.mdx#getKeymgmtGetKid)) before you delete it:
+
+- **TLS private key / certificate** (`GENERIC_DER`, labels `TLS PrivateKey` / `TLS Certificate`): the device loses its
+  TLS identity; set up a new one with [`POST /api/system/config`](../system/configuration.mdx#tls-import).
+- **Paired authenticator app** (`ECDH,CURVE25519`, descr starting with `EXTAID`): the app is unpaired and has to be
+  [registered](../authorization/external-authenticator/registration.mdx#postAuthExtInit) again.
+- **EPA attestation key** (`PKEY,GENERIC_DER`, descr `EPA:ATT@<slot>`):
+  [`/api/system/config/attestation`](../system/attestation.mdx#getSystemConfigAttestation) answers 409 and the device
+  genuineness token `genuine` is absent from the replies until the device is wiped and a new bootstrap `att` is done.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:del` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, exactly 32 hex characters (either case is accepted). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+The record is deleted (every copy with this KID wiped). Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The path suffix is not exactly 32 hex characters. Checked after the token and the scope.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `keymgmt:del` (exact match), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No record with this KID (also a key lost in a broken range of the key chain, see
+  [List the keys](list-the-keys.mdx#getKeymgmtList)).
+- `/api/keymgmt/delete` without the trailing slash and KID.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- Out of memory, or a flash wipe failed.
+- The record with this KID cannot be read (flash CRC error).
+- The search through the key storage stopped at a damaged record, or, for a KID that does not exist, the key storage
+  is full to its last chunk.
+- The first record was wiped, but removing a second copy failed (same causes). The key is deleted already; a repeated
+  delete answers 404 (or 406 again).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The key storage is not ready.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 403
+(scope / role) → 400 (KID) → 404 / 406 / 409 → 200.
+
+</details>
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:del` exactly (1.2.2: prefix match).
+- Plain HTTP is answered with 418 (1.2.2: 409).
+- An unknown KID is answered with 404 (1.2.2: 406).
+- Every copy of the record is wiped, and the wiped record is overwritten in flash.
+- 1.3.1: the log entry carries the key storage counters after the KID.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_KEY_DELETE | LOG_RESULT_OK | 200; data: the KID followed by the key storage counters after the operation (live records, used 32-byte chunks; uint32 LE each; absent when the storage cannot be walked) |
+| LOG_TYPE_KEY_DELETE | LOG_RESULT_FAILED | 404, 406, or 409 (key storage not ready); data as for OK |
+| LOG_TYPE_KEY_DELETE | LOG_RESULT_ERROR | 400; no data when the suffix is not 32 characters; for 32 characters that are not all hex, a 16-byte value (the hex decoded up to the first bad character, zero-filled - not the requested KID) followed by the counters |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the token subject and `keymgmt:del` |
+
+See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [DELETE-1. Delete a record](../../crypto-flows/key-management.mdx#fig-delete-1)

@@ -1,0 +1,438 @@
+---
+title: "ExDSA"
+description: "Creates and verifies ECDSA (P-256, P-384, P-521, secp256k1) and EdDSA (Ed25519, Ed448) signatures with keys stored in the device."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+`<KID>` is the Key ID of the signing or verification key, 32 hex characters, spelled exactly as in the request's
+`kid` (the comparison is case-sensitive: a `kid` sent in upper-case hex needs the same spelling in the scope). The
+token may carry up to 8 scope values; one of them must match exactly. A master token (role `M`) is refused even
+with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+All binary fields (`msg`, `ctx`, `sign`) are strict base64 (RFC 4648 §4, `+/` alphabet with `=` padding, no
+whitespace, never base64url); an empty string is not valid base64 (400). See [Encoding](../../../preliminary/protocol.md#encoding).
+:::
+
+## Sign a message
+
+<Endpoint method="POST" path="/api/crypto/exdsa/sign" operationId="postCryptoExdsaSign" />
+
+Signs `msg` with a stored private key that has the `ExDSA` flag: an ECDSA key on P-256, P-384, P-521 or secp256k1
+(created with mode `ExDSA`, `ECDH,ExDSA` or `ECDH_RAW,ExDSA`, see [Create a key](../key-management/create-a-key.mdx#possible-mode-values)),
+or an EdDSA key on Ed25519 or Ed448. The private key never leaves the device. `alg` selects the signature scheme and
+must fit the curve of the key:
+
+- **ECDSA, the device hashes** (`SHA256WithECDSA`, `SHA384WithECDSA`, `SHA512WithECDSA`): `msg` is the message,
+  hashed with the hash named in `alg`; any of the three works with any ECDSA curve
+  ([SIGN-1](../../crypto-flows/exdsa.mdx#fig-sign-1)).
+- **ECDSA of a digest** (`ECDSA`, prehashed, as PKCS#11 `CKM_ECDSA`): the client hashes and sends the digest as
+  `msg` (20..64 bytes, e.g. SHA-256, SHA3 or Keccak-256 for Ethereum); a digest longer than the curve order is
+  truncated (FIPS 186-5) ([SIGN-2](../../crypto-flows/exdsa.mdx#fig-sign-2)).
+- **EdDSA** (RFC 8032): `Ed25519` (pure), `Ed25519ctx` (with a context, `ctx` required), `Ed25519ph` (the device
+  hashes `msg` with SHA-512), `Ed448` and `Ed448ph` (SHAKE256); the optional `ctx` binds the signature to a context
+  in every variant except pure `Ed25519` ([SIGN-3](../../crypto-flows/exdsa.mdx#fig-sign-3) to
+  [SIGN-7](../../crypto-flows/exdsa.mdx#fig-sign-7)).
+
+ECDSA signatures are returned as raw `r ‖ s` (IEEE P1363: r and s big-endian, each zero-padded to the curve size),
+the format of JWS ES256 / ES384 / ES512, WebCrypto and PKCS#11; they are **not** ASN.1 DER. Convert them to DER
+yourself where a library (for example OpenSSL or X.509) expects it. No recovery byte is added for secp256k1.
+ECDSA uses a random nonce by default; with `det: true` the nonce is derived as in RFC 6979, so the same key and
+digest always give the same signature. EdDSA is deterministic anyway.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Signing key, 32 hex characters (either case; the scope must use the same spelling). A private key with the `ExDSA` flag on P-256, P-384, P-521, secp256k1, Ed25519 or Ed448; another key (also a symmetric, PQC or public-only key) → 400 after the lookup. |
+| `msg`<Req /> | String | The data to sign, strict base64, 1..2048 bytes decoded. With `alg` `ECDSA` it is the digest made by the client: 20..64 bytes, and with `det: true` exactly 32, 48 or 64 bytes. |
+| `alg`<Req /> | String | Signature algorithm, case-sensitive; must fit the key curve, see [Possible `alg` values](#possible-alg-values). |
+| `ctx` | String | RFC 8032 context, strict base64 of 1..255 bytes. Required for `Ed25519ctx`; optional for `Ed25519ph`, `Ed448`, `Ed448ph` (absent = empty context); ignored for `Ed25519` and the ECDSA algorithms. Present but not a string, empty, bad base64 or longer → 400. |
+| `det` | Boolean | `true`: deterministic ECDSA, nonce from RFC 6979 (the HMAC hash is the hash of `alg`; for `ECDSA` it follows the digest length). Default `false`. Ignored for EdDSA. Present but not a boolean → 400. |
+
+Unknown fields are ignored; a known optional field sent with a wrong JSON type (also `null`) gives 400.
+
+#### Request examples
+
+ECDSA on P-256 with SHA-256, deterministic nonce (a JWS ES256 signature over the bytes of `msg`):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "SHA256WithECDSA",
+  "msg": "SGVsbG8gd29ybGQ=",
+  "det": true
+}
+```
+
+ECDSA of a digest computed by the client (here SHA-256 of `Hello world`):
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "ECDSA",
+  "msg": "ZOyIygCyaOW6GjVnihtTFtIS9PNmskdyMlNKiuyjfzw="
+}
+```
+
+Ed25519ctx with a context:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "Ed25519ctx",
+  "msg": "SGVsbG8gd29ybGQ=",
+  "ctx": "Y29udGV4dA=="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "sign": "IUZrkLXa/yRJbpO43QInTHGWu+AFKk90mb7jCC1Sd5zB5gswVXqfxOkOM1h9osfsETZbgKXK7xQ5XoOozfIXPA=="
+}
+```
+
+The signature, base64: ECDSA `r ‖ s` (64 / 96 / 132 / 64 bytes for P-256 / P-384 / P-521 / secp256k1), Ed25519
+64 bytes, Ed448 114 bytes.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the key lookup (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `alg` is missing, not a string, empty, longer than 24 characters or not printable.
+- `ctx` is present but not a string, not strict base64, empty or longer than 255 bytes decoded.
+- `det` is present but not a boolean.
+
+Rejected after the key lookup (audit result FAILED):
+
+- The key is not a private key with the `ExDSA` flag (for example an ECDSA key created without mode `ExDSA`, an
+  X25519 key, a symmetric or a PQC key, or an imported public key).
+- `alg` is unknown or does not fit the key curve (for example `Ed25519` with a P-256 key).
+- `alg` `ECDSA`: the digest in `msg` is not 20..64 bytes (with `det: true`: not 32, 48 or 64 bytes).
+- `alg` `Ed25519ctx` without `ctx`.
+
+Request level: `Content-Length` is 0, not a plain decimal number or repeated with a different value; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed); on EPA, a body not sent as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK` with the required scope; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid` (also a read error of the key storage).
+- A query string or any suffix was added to the path (exact route); on PPA also a POST to this path that is not
+  sent as `application/json` (it is treated as a file upload).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The signature could not be computed: random number generator, signing or deterministic-nonce error, or a memory
+  allocation failure inside the signing library.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when the key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- An internal signature buffer is too small.
+- Out of memory for the reply, or the reply could not be encoded (the signature was computed and the audit entry
+  with result OK is already written).
+- Request level: no memory for the copy of the path or (plain HTTP only, a body of 2912 bytes or more) for the body buffer.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `alg` format → `ctx` → `det`) → key lookup (404 / 409) →
+400 (key type, `alg` fit, digest length, `Ed25519ctx` without `ctx`) → signature (406 / 500) → 200.
+
+</details>
+
+#### Possible `alg` values
+
+| Value | Key | Scheme |
+|---|---|---|
+| SHA256WithECDSA | P-256, P-384, P-521, secp256k1 | ECDSA over SHA-256(`msg`) (FIPS 186-5); `r ‖ s` |
+| SHA384WithECDSA | P-256, P-384, P-521, secp256k1 | ECDSA over SHA-384(`msg`); `r ‖ s` |
+| SHA512WithECDSA | P-256, P-384, P-521, secp256k1 | ECDSA over SHA-512(`msg`); `r ‖ s` |
+| ECDSA | P-256, P-384, P-521, secp256k1 | ECDSA over the digest in `msg` (prehashed, 20..64 bytes); `r ‖ s` |
+| Ed25519 | Ed25519 | Pure Ed25519, RFC 8032 [§5.1](https://datatracker.ietf.org/doc/html/rfc8032#section-5.1); `ctx` ignored |
+| Ed25519ph | Ed25519 | Ed25519ph, SHA-512 pre-hash, optional `ctx` |
+| Ed25519ctx | Ed25519 | Ed25519ctx, `ctx` required |
+| Ed448 | Ed448 | Ed448, RFC 8032 [§5.2](https://datatracker.ietf.org/doc/html/rfc8032#section-5.2), optional `ctx` |
+| Ed448ph | Ed448 | Ed448ph, SHAKE256 pre-hash, optional `ctx` |
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `sign` | String | Signature, base64. ECDSA: raw `r ‖ s`, each big-endian and zero-padded to the curve size: 64 bytes (P-256, secp256k1), 96 bytes (P-384), 132 bytes (P-521); not DER. Ed25519: 64 bytes. Ed448: 114 bytes. |
+
+:::note Changed in 1.3
+- ECDSA signatures are raw `r ‖ s` (1.2.2: ASN.1 DER).
+- New: `alg` `ECDSA` (prehashed digest) and `det` (RFC 6979 deterministic ECDSA).
+- `Ed25519ctx` without `ctx` is refused (400).
+- Status codes cleaned up: an unknown `kid` is 404, a key or algorithm that does not fit is 400 and the key storage
+  not being ready is 409.
+- The scope must match `keymgmt:use:<kid>` exactly.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_EXDSA_SIGN | LOG_RESULT_OK | 200 (written before the reply is built, so also before a 500 of the reply); data: the KID |
+| LOG_TYPE_CRYPTO_EXDSA_SIGN | LOG_RESULT_FAILED | 400, 404, 406, 409 or 500 after the key lookup |
+| LOG_TYPE_CRYPTO_EXDSA_SIGN | LOG_RESULT_ERROR | 400 before the key lookup |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 409 (device state) and 418 are not logged. See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [SIGN-1. ECDSA, the HEM hashes the message](../../crypto-flows/exdsa.mdx#fig-sign-1)
+- [SIGN-2. ECDSA of a digest (prehashed)](../../crypto-flows/exdsa.mdx#fig-sign-2)
+- [SIGN-3. Ed25519 (pure)](../../crypto-flows/exdsa.mdx#fig-sign-3)
+- [SIGN-4. Ed25519ctx](../../crypto-flows/exdsa.mdx#fig-sign-4)
+- [SIGN-5. Ed25519ph](../../crypto-flows/exdsa.mdx#fig-sign-5)
+- [SIGN-6. Ed448](../../crypto-flows/exdsa.mdx#fig-sign-6)
+- [SIGN-7. Ed448ph](../../crypto-flows/exdsa.mdx#fig-sign-7)
+
+## Verify a signature
+
+<Endpoint method="POST" path="/api/crypto/exdsa/verify" operationId="postCryptoExdsaVerify" />
+
+Verifies the signature `sign` over `msg` with a stored ECDSA or EdDSA key that has a public part and the `ExDSA`
+flag: a key pair created on the device, or a public key imported with
+[Import a key](../key-management/import-a-key.mdx#postKeymgmtImport) (for example the key of a peer whose signatures
+you check). Use the same `alg`, the same `msg` (or digest, for `ECDSA`) and, for EdDSA, the same `ctx` as when
+signing ([VER-1](../../crypto-flows/exdsa.mdx#fig-verify-1) to [VER-3](../../crypto-flows/exdsa.mdx#fig-verify-3)).
+
+The answer to a valid request is **always 200**, with the result in the body: `{"verified": true}` or
+`{"verified": false}`. An invalid signature is not an HTTP error, so the client must read `verified`. A malformed
+ECDSA signature (not exactly 2 × the curve size, for example DER) is a 400, while an EdDSA signature of the wrong
+length simply does not verify (`verified: false`).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<KID>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Verification key, 32 hex characters (either case; the scope must use the same spelling). An asymmetric key with a public part and the `ExDSA` flag (key pair or imported public key) on P-256, P-384, P-521, secp256k1, Ed25519 or Ed448; another key → 400 after the lookup. |
+| `msg`<Req /> | String | The signed data, strict base64, 1..2048 bytes decoded. With `alg` `ECDSA`: the digest, 20..64 bytes. |
+| `sign`<Req /> | String | The signature, strict base64, at most 148 bytes decoded. ECDSA: raw `r ‖ s`, exactly 2 × the curve size (64 / 96 / 132 / 64 bytes for P-256 / P-384 / P-521 / secp256k1); another length, e.g. DER → 400. Ed25519 64 bytes, Ed448 114 bytes (another length gives `verified: false`). |
+| `alg`<Req /> | String | Signature algorithm, case-sensitive; same values and curve pairing as for signing, see [Possible `alg` values](#possible-alg-values-1). |
+| `ctx` | String | RFC 8032 context, strict base64 of 1..255 bytes; must equal the signing context. Required for `Ed25519ctx`; optional for `Ed25519ph`, `Ed448`, `Ed448ph` (absent = empty context); ignored for `Ed25519` and the ECDSA algorithms. Present but not a string, empty, bad base64 or longer → 400. |
+
+Unknown fields (also `det`) are ignored; a known optional field sent with a wrong JSON type (also `null`) gives 400.
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "alg": "Ed25519",
+  "msg": "SGVsbG8gd29ybGQ=",
+  "sign": "LFF2m8DlCi9UeZ7D6A0yV3yhxusQNVp/pMnuEzhdgqfM8RY7YIWqz/QZPmOIrdL3HEFmi7DV+h9EaY6z2P0iRw=="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "verified": true
+}
+```
+
+The request was valid. `verified` is `true` when the signature is valid, and `false` when it is invalid or
+malformed (also for an EdDSA signature of the wrong length or a library error during the verification).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+Rejected before the key lookup (audit result ERROR):
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `sign` is missing, not a string, not strict base64, empty or longer than 148 bytes decoded.
+- `alg` is missing, not a string, empty, longer than 24 characters or not printable.
+- `ctx` is present but not a string, not strict base64, empty or longer than 255 bytes decoded.
+
+Rejected after the key lookup (audit result FAILED):
+
+- The key has no public part or no `ExDSA` flag (for example a symmetric, X25519 or PQC key).
+- `alg` is unknown or does not fit the key curve.
+- `alg` `ECDSA`: the digest in `msg` is not 20..64 bytes.
+- ECDSA: `sign` is not exactly 2 × the curve size (for example a DER signature).
+- `alg` `Ed25519ctx` without `ctx`.
+
+Request level: `Content-Length` is 0, not a plain decimal number or repeated with a different value; a folded header line or an `Origin` header longer than 256
+characters (the connection is closed); on EPA, a body not sent as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact and case-sensitive, as `kid` was sent; only the
+  first 8 values of an array count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK` with the required scope; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No key with this `kid` (also a read error of the key storage).
+- A query string or any suffix was added to the path (exact route); on PPA also a POST to this path that is not
+  sent as `application/json` (it is treated as a file upload).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted after the initialisation.
+- The key storage is not ready when the key is looked up.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Request level only: no memory for the copy of the path or (plain HTTP only, a body of 2912 bytes or more) for the
+  body buffer. The verification itself never answers 500.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg` → `sign` → `alg` format → `ctx`) → key lookup (404 / 409) →
+400 (key type, `alg` fit, ECDSA `sign` length, digest length, `Ed25519ctx` without `ctx`) → verification → 200.
+
+</details>
+
+#### Possible `alg` values
+
+The same values as for [signing](#possible-alg-values):
+
+| Value | Key |
+|---|---|
+| SHA256WithECDSA | P-256, P-384, P-521, secp256k1 |
+| SHA384WithECDSA | P-256, P-384, P-521, secp256k1 |
+| SHA512WithECDSA | P-256, P-384, P-521, secp256k1 |
+| ECDSA | P-256, P-384, P-521, secp256k1 (`msg` is the digest) |
+| Ed25519 | Ed25519 |
+| Ed25519ph | Ed25519 |
+| Ed25519ctx | Ed25519 (`ctx` required) |
+| Ed448 | Ed448 |
+| Ed448ph | Ed448 |
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `verified` | Boolean | `true`: the signature is valid. `false`: it is invalid or malformed, including any library error during the verification. |
+
+:::note Changed in 1.3
+- The result is in the body: 200 with `verified: true` or `false` (1.2.2: 200 with an empty body for a valid
+  signature and 406 for an invalid one).
+- ECDSA signatures must be raw `r ‖ s`; DER is no longer accepted (400).
+- New `alg` `ECDSA` (prehashed digest). `Ed25519ctx` without `ctx` is refused (400).
+- An unknown `kid` is 404 and a key or algorithm that does not fit is 400; the key storage not being ready is 409.
+- The scope must match `keymgmt:use:<kid>` exactly.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_EXDSA_VERIFY | LOG_RESULT_OK | 200 with `verified: true`; data: the KID |
+| LOG_TYPE_CRYPTO_EXDSA_VERIFY | LOG_RESULT_FAILED | 200 with `verified: false`; data: the KID |
+| LOG_TYPE_CRYPTO_EXDSA_VERIFY | LOG_RESULT_FAILED | 400, 404, 409 or 500 after the key lookup; no data |
+| LOG_TYPE_CRYPTO_EXDSA_VERIFY | LOG_RESULT_ERROR | 400 before the key lookup |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 409 (device state) and 418 are not logged. See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [VER-1. ECDSA, the HEM hashes the message](../../crypto-flows/exdsa.mdx#fig-verify-1)
+- [VER-2. ECDSA of a digest (prehashed)](../../crypto-flows/exdsa.mdx#fig-verify-2)
+- [VER-3. EdDSA, all variants](../../crypto-flows/exdsa.mdx#fig-verify-3)

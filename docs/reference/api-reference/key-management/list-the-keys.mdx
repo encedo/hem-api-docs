@@ -1,0 +1,284 @@
+---
+title: "List the keys"
+description: "Lists the records of the key storage page by page: their KIDs, types, labels and descriptions, and on request the public keys."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:list" />
+
+The token must carry exactly the scope `keymgmt:list` (one value of a scope array is enough); a master token (role
+`M`) is refused even with that scope. The `/pubkey` form returns public keys only when the device policy
+`pubkey_in_list` is on.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+:::
+
+## List the keys
+
+<Endpoint method="GET" path="/api/keymgmt/list" operationId="getKeymgmtList" />
+<Endpoint method="GET" path="/api/keymgmt/list/{offset}" operationId="getKeymgmtListOffset" />
+<Endpoint method="GET" path="/api/keymgmt/list/{offset}/{limit}" operationId="getKeymgmtListOffsetLimit" />
+<Endpoint method="GET" path="/api/keymgmt/list/{offset}/{limit}/pubkey" operationId="getKeymgmtListOffsetLimitPubkey" />
+
+Returns one page of at most 15 records of the key storage, in storage (write) order, oldest first. Use it to find
+the KID of a key by its label or type, to show the keys of the device to a user, or to check how full the key storage
+is. To look up keys by their binary description use [Search a key](search-a-key.mdx#postKeymgmtSearch) instead; to
+read one key with its public part use [Get a public key](get-a-public-key.mdx#getKeymgmtGetKid).
+
+The listing contains every record type: the keys created, imported and derived by users, the system records of the
+TLS private key and certificate (`GENERIC_DER`, labels `TLS PrivateKey` / `TLS Certificate`), on EPA the attestation
+key and certificate (descr `EPA:ATT@<slot>`), and one record per paired authenticator app (`ECDH,CURVE25519`, descr
+`EXTAID` followed by the pairing id). No private or secret key material is ever returned. Since `update`, a TLS
+certificate renewal and a TLS re-import rewrite a record at the end of the storage, such a record moves to the end
+of the list.
+
+The four forms differ only in paging and in the public keys:
+
+| Path | Page |
+|---|---|
+| `/api/keymgmt/list` | The first 15 records; the same as `/api/keymgmt/list/0/15`. |
+| `/api/keymgmt/list/{offset}` | 15 records after skipping `offset` valid records. |
+| `/api/keymgmt/list/{offset}/{limit}` | `limit` records (at most 15) after skipping `offset`. |
+| `/api/keymgmt/list/{offset}/{limit}/pubkey` | As above; every asymmetric record with a stored public part (ECC, X25519 / X448, Ed25519 / Ed448, ML-KEM, ML-DSA; key pairs and imported public keys) also carries `pubkey`, when the device policy `pubkey_in_list` is on. |
+
+The device policy is set once, at [initialisation](../authorization/initialisation.mdx#postAuthInit) (`cfg.policy`).
+Without `pubkey_in_list` the `/pubkey` segment is accepted and ignored: the reply is the same as without it. The
+segment is case-sensitive. `GENERIC_DER` records never get `pubkey` here (use
+[`GET /api/keymgmt/get/{kid}`](get-a-public-key.mdx#getKeymgmtGetKid)), symmetric keys never have one. The figure
+[LIST-1](../../crypto-flows/key-management.mdx#fig-list-1) shows the flow.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:list` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `offset` | Integer | Number of valid (not deleted) records to skip, decimal digits only, value 0..999999999 (leading zeros are allowed). Default 0 when the segment is absent. An offset past the end gives an empty `list`. |
+| `limit` | Integer | Page size, decimal digits only, value 0..999999999 (leading zeros are allowed); silently capped at 15. Default 15 when the segment is absent. `0` gives an empty page (`total` is still filled in). Only after `offset`. |
+
+Each number must be a non-empty string of decimal digits: an empty segment, a sign, any other character, a value
+above 999999999, a trailing `/`, a query string or a third segment other than `pubkey` give 400.
+
+#### Paging
+
+`listed` is the number of page slots used. Read the next page from `offset + listed` and stop when
+`offset + listed >= total`:
+
+```bash
+offset=0
+while :; do
+  page=$(curl -s -H "Authorization: Bearer $TOKEN" https://my.ence.do/api/keymgmt/list/$offset/15)
+  echo "$page" | jq -c '.list[]'
+  listed=$(echo "$page" | jq .listed); total=$(echo "$page" | jq .total)
+  offset=$((offset + listed))
+  [ "$listed" -eq 0 ] || [ "$offset" -ge "$total" ] && break
+done
+```
+
+Do not assume that a page holds `limit` entries:
+
+- A record that cannot be read (flash CRC error) takes its page slot: it is counted in `listed` and in `invalid`,
+  but it is not in `list`.
+- With public keys (`/pubkey` and the policy on) a page ends after 3 ML-KEM / ML-DSA public keys, so `listed` can
+  be smaller than `limit` before the end of the storage.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+`GET /api/keymgmt/list`:
+
+```json
+{
+  "offset": 0,
+  "deleted": 1,
+  "invalid": 0,
+  "total": 3,
+  "listed": 3,
+  "list": [
+    {
+      "kid": "6f1c0a6b2e3d4c5b6a79881726354433",
+      "created": 1794822400,
+      "updated": 1794822400,
+      "type": "ATT,PKEY,GENERIC_DER",
+      "label": "TLS PrivateKey",
+      "descr": "RE5TOm15LmVuY2UuZG8="
+    },
+    {
+      "kid": "a2b04c1d2e3f40516273849506a7b8c9",
+      "created": 1794822410,
+      "updated": 1794822410,
+      "type": "CERT,GENERIC_DER",
+      "label": "TLS Certificate",
+      "descr": "RE5TOm15LmVuY2UuZG8="
+    },
+    {
+      "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+      "created": 1794823000,
+      "updated": 1794823100,
+      "type": "ATT,PKEY,ECDH,ExDSA,SECP256R1",
+      "label": "k1",
+      "descr": "aGVsbG8="
+    }
+  ]
+}
+```
+
+`GET /api/keymgmt/list/2/15/pubkey` with the policy `pubkey_in_list` on (the AES key has no public key):
+
+```json
+{
+  "offset": 2,
+  "deleted": 0,
+  "invalid": 0,
+  "total": 4,
+  "listed": 2,
+  "list": [
+    {
+      "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+      "created": 1794823000,
+      "updated": 1794823000,
+      "type": "ATT,PKEY,ECDH,ExDSA,SECP256R1",
+      "label": "k1",
+      "pubkey": "A3k1Zm9vYmFyYmF6cXV4cXV1eHh5enp5MTIzNDU2Nzg5"
+    },
+    {
+      "kid": "9a8b7c6d5e4f30211203f4e5d6c7b8a9",
+      "created": 1794823050,
+      "updated": 1794823050,
+      "type": "ATT,AES256",
+      "label": "data key"
+    }
+  ]
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The path after `/api/keymgmt/list` is not empty and not `/<offset>[/<limit>[/pubkey]]`: for example
+  `/api/keymgmt/listx`, a trailing `/`, a query string, a number with a sign or other characters, a value above
+  999999999, or a third segment other than `pubkey` (also `pubkey/…`, `PUBKEY`). Checked after the token and the
+  scope.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `keymgmt:list` (exact match), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- The key storage is not ready (also in service mode), or out of memory.
+- The walk through the key storage stopped at a damaged record (see the warning below).
+- The key storage is full to its last chunk and the page did not fill up.
+- The reply could not be built.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 403
+(scope / role) → 400 (path) → 500 / 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `offset` | Integer | The requested offset (echo). |
+| `deleted` | Integer | Deleted records (holes) in the whole key storage; their space is reused only after a [storage reclaim](../system/storage-reclaim.mdx#getSystemDefragStart). |
+| `invalid` | Integer | Records met while filling this page that are not deleted but cannot be read (flash CRC error). They take a page slot (counted in `listed`) and are absent from `list`. The [self-test](../system/self-test.mdx#getSystemSelftest) flags them too. |
+| `total` | Integer | Valid (not deleted) records in the whole key storage, unreadable ones included. |
+| `listed` | Integer | Page slots used: entries in `list` plus `invalid`. The next page starts at `offset + listed`. |
+| `list` | Array | The records of this page, at most 15; each an object as below. |
+| `list[].kid` | String | Key ID, 32 lowercase hex characters. |
+| `list[].created` | Integer | Creation time, unix epoch seconds from the device clock (counts from 0 until the clock is set). |
+| `list[].updated` | Integer | Time of the last attribute change ([update](update-a-key.mdx#postKeymgmtUpdate)); equal to `created` until then. |
+| `list[].type` | String | Flags followed by the type name, comma-separated, e.g. `ATT,PKEY,ECDH,ExDSA,SECP256R1`; see the table below and [Possible `type` values](../key-management/create-a-key.mdx#possible-type-values). |
+| `list[].label` | String | Label, 1..64 printable ASCII characters. |
+| `list[].descr` | String | Binary description, base64 (at most 128 bytes decoded); present only when the record has one. |
+| `list[].pubkey` | String | Public key, base64 (format per type as in [Possible `type` values](../key-management/create-a-key.mdx#possible-type-values)); only with `/pubkey` and the policy `pubkey_in_list`, never for `GENERIC_DER` records. |
+
+Flags in `type`, in this order:
+
+| Flag | Meaning |
+|---|---|
+| `ATT` | Generated inside the device from its random number generator ([create](create-a-key.mdx#postKeymgmtCreate)); never on imported or derived keys. |
+| `PKEY` | A private key is stored. Not on public keys from [import](import-a-key.mdx#postKeymgmtImport) (an imported TLS private key does carry it). |
+| `ECDH` | Key agreement allowed. |
+| `ECDH_RAW` | The raw ECDH shared secret of this key may be returned without the policy `raw_ecdh_enabled`; always together with `ECDH`. |
+| `ExDSA` | ECDSA / EdDSA signing allowed. |
+| `CERT` | Certificate record. |
+| `PQC` | Post-quantum key (ML-KEM, ML-DSA). |
+| `HPKE` | HPKE-only key pair, usable only by [HPKE open](../cryptography-operations/hpke.mdx#postCryptoHpkeOpen) and the attestation proof of possession. |
+
+Symmetric keys only ever carry `ATT` (e.g. `ATT,AES256`); an imported X25519 public key is `ECDH,CURVE25519`; the
+system records are `ATT,PKEY,GENERIC_DER` or `PKEY,GENERIC_DER` (private key) and `CERT,GENERIC_DER` (certificate).
+
+:::warning Broken key chain
+When the boot finds broken ranges in the chain of key records, [`GET /api/system/status`](../system/version-and-status.mdx#getSystemStatus)
+reports `"keystore": "broken"`. The records in those ranges are lost: they are not listed and not counted in
+`total`, `deleted` or `invalid`, and get, update and delete answer 404 for them; the other records are listed as
+usual. Up to 8 broken ranges are handled this way. Damage beyond that, or damage that appears while the device runs,
+can end the listing early (200 without the later records) or make it fail (500).
+[`GET /api/system/defrag/check`](../system/storage-reclaim.mdx#getSystemDefragCheck) reports the broken ranges, a
+[storage reclaim](../system/storage-reclaim.mdx#getSystemDefragStart) removes them.
+:::
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:list` exactly (1.2.2: prefix match).
+- The second path segment is named `limit` (1.2.2: `count`); new form `/{offset}/{limit}/pubkey` with the policy
+  `pubkey_in_list`.
+- New reply field `invalid`; `deleted` now counts the deleted records of the whole key storage (1.2.2: the deleted
+  or invalid records met during the scan).
+- A malformed path is answered with 400 (1.2.2: 406), a storage failure with 500 (1.2.2: 406).
+- 1.3.1: records in broken ranges of the key chain found at boot are skipped.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the token subject and `keymgmt:list` |
+
+A successful or failed listing is not audit-logged; only the scope failure is. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [LIST-1. List records](../../crypto-flows/key-management.mdx#fig-list-1)

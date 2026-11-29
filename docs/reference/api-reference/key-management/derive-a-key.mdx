@@ -1,0 +1,303 @@
+---
+title: "Derive a key"
+description: "Derives a new key inside the device from an ECDH shared secret or from a stored HMAC key (HKDF-SHA512) and stores it."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:derive" alt={["keymgmt:gen"]} />
+
+The token must carry exactly the scope `keymgmt:derive` or `keymgmt:gen`; a master token (role `M`) is refused even
+with that scope. The token does **not** need `keymgmt:use:<KID>` for the parent key `kid`.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+:::
+
+## Derive a new key
+
+<Endpoint method="POST" path="/api/keymgmt/derive" operationId="postKeymgmtDerive" />
+
+Makes a new key from secret input that stays inside the device, and stores it. The new key never leaves the device
+(the reply has its public part on request); its record has no `ATT` flag. Derivation is deterministic: the same
+parent, peer, salt and target type always give the same key. This is what it is for:
+
+- **Key agreement into a stored key** (`ext_kid` or `pubkey` sent): the input keying material (IKM) is the ECDH
+  shared secret Z of the stored private key `kid` and the peer key. The peer, who holds the other private key,
+  computes the same Z and can derive the same key outside the device, for example a shared AES key, an HMAC key or
+  a HOTP / TOTP seed for [`POST /api/crypto/hmac/otp`](../cryptography-operations/otp.mdx#postCryptoHmacOtp)
+  ([DERIVE-1](../../crypto-flows/derive.mdx#fig-derive-1) to [DERIVE-3](../../crypto-flows/derive.mdx#fig-derive-3)).
+- **Key hierarchy from one stored secret** (neither `ext_kid` nor `pubkey`): `kid` must be an HMAC `SHA2-256`,
+  `SHA2-384` or `SHA2-512` key and its secret is the IKM. One parent key gives any number of child keys, one per
+  `hkdf_salt` (for example per device, tenant or period), without ECDH and without import
+  ([DERIVE-4](../../crypto-flows/derive.mdx#fig-derive-4)).
+
+Sending both `ext_kid` and `pubkey` is an error (400).
+
+**ECDH parent.** `kid` must be a stored private key with the `ECDH` flag: SECP\*, `CURVE25519`, `CURVE448`, or an
+`ED25519` key with `ECDH` (used as X25519, see [ECDH-5](../../crypto-flows/ecdh.mdx#fig-ecdh-5)). An HPKE-only key
+has no `ECDH` flag and is refused (406), as is an imported public key. The peer must be of the same curve and, as a
+stored key (`ext_kid`), carry `ECDH`; for an X25519 or Ed25519 parent, `CURVE25519` keys and `ED25519` keys with
+`ECDH` can be mixed. Z is used exactly as long as it is: the x-coordinate for SECP\* (SP 800-56A), the RFC 7748
+output for X25519 / X448.
+
+**KDF.** HKDF-SHA512 (RFC 5869; two-step key derivation of SP 800-56C Rev. 2) with salt = `hkdf_salt` (absent: no
+salt) and info = `encedo-derive:v1:` followed by the target type name in lowercase (e.g. `encedo-derive:v1:secp256r1`,
+`encedo-derive:v1:sha2-256`, `encedo-derive:v1:aes256`). The output length L and its use depend on the target, see
+[Possible `type` values](#possible-type-values): for SECP\* targets L = curve size + 8 bytes, reduced to a private
+key d = (c mod (n − 1)) + 1 (FIPS 186-5 A.2.1); for all other targets the output is the key (private key or seed,
+HMAC key, OTP seed, AES key) as it is. The `encedo-` prefix is reserved: a caller-supplied HKDF context or info of
+another endpoint (`hkdf_ctx`, the `info` of `POST /api/crypto/kdf`) that starts with it is refused with 400, so
+another operation cannot be given the info string of `derive`.
+
+Because the result is deterministic, deriving the same key a second time gives the same KID and is refused with 409.
+Use a different `hkdf_salt` to get a different key from the same parent and peer.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:derive` or `keymgmt:gen` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Parent key, 32 hex characters (either case). With a peer: a stored private key with `ECDH` (SECP\*, `CURVE25519`, `CURVE448`, `ED25519` with `ECDH`). Without a peer: an HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key. Bad format → 400; unsuitable or unknown key → 406. |
+| `label`<Req /> | String | Label of the new key, 1..64 printable ASCII characters (0x20..0x7E). |
+| `type`<Req /> | String | Target type, case-sensitive; see [Possible `type` values](#possible-type-values). ML-KEM and ML-DSA cannot be derived. |
+| `ext_kid` | String | Peer as a stored key: KID, 32 hex characters; same curve, with `ECDH`. Not together with `pubkey`. |
+| `pubkey` | String | Peer as a raw public key, strict base64, at most 70 bytes decoded; exact length for the parent: SECP\* compressed point (1 + curve size bytes: 33 / 49 / 67 / 33), X25519 or Ed25519 parent 32 bytes (X25519, little-endian), X448 parent 56 bytes. Not a valid base64 string → 400; wrong length or invalid point → 406. Not together with `ext_kid`. |
+| `mode` | String | Usage flags of the new key; see [Possible `mode` values](#possible-mode-values). Applies to SECP\* targets, `ED25519` (`ECDH` / `ECDH_RAW`) and `CURVE25519` / `CURVE448` (`ECDH_RAW`, `HPKE`); ignored for the others, except `HPKE`, which gives 400 there. A value that is not a string, is empty, is longer than 16 characters or contains non-printable characters is ignored. |
+| `descr` | String | Optional binary description of the new key, strict base64, 1..128 bytes decoded. An empty string gives 400; a non-string value is ignored. Decoded bytes starting with `EXTAID` are reserved and give 400. |
+| `hkdf_salt` | String | Optional HKDF salt, strict base64 of 1..128 bytes. Absent: no salt (HKDF then uses a block of zero bytes, RFC 5869). Present but not a string (also `null`), empty, bad base64 or longer → 400. |
+| `return_pubkey` | Boolean | `true` adds `pubkey` to the reply (asymmetric targets). Default `false`; any non-boolean value counts as `false`. |
+
+#### Request examples
+
+AES-256 key from ECDH with a raw P-256 peer key (the peer derives the same AES key with the same salt):
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "pubkey": "A9lp/dOh7WYhlVU2HINW8vEUtEWhlQe7DqDsbf2CluRD",
+  "type": "AES256",
+  "label": "session key",
+  "hkdf_salt": "c2FsdA=="
+}
+```
+
+P-256 signing key from ECDH with a stored peer key, public key in the reply:
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "ext_kid": "5b6a79881726354433221100ffeeddcc",
+  "type": "SECP256R1",
+  "mode": "ExDSA",
+  "label": "derived signer",
+  "return_pubkey": true
+}
+```
+
+HMAC key for one tenant from an HMAC `SHA2-256` parent key (no peer):
+
+```json
+{
+  "kid": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+  "type": "SHA2-256",
+  "label": "tenant-42",
+  "hkdf_salt": "dGVuYW50LTQy"
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "kid": "77665544332211000011223344556677",
+  "created": 1794824000,
+  "type": "AES256",
+  "label": "session key",
+  "updated": 1794824000
+}
+```
+
+The key is derived and stored. `kid` is always present; `created`, `type`, `label`, `descr` and `updated` when the
+read-back from the key storage succeeds; `pubkey` only with `return_pubkey: true` for an asymmetric target.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing or not 32 hex characters.
+- `label` is missing, not a string, empty, longer than 64 characters or not printable ASCII.
+- `type` is missing, not a string, empty, longer than 16 characters or not printable.
+- Both `ext_kid` and `pubkey` are present; `ext_kid` is present but not 32 hex characters; `pubkey` is present but
+  not strict base64 of at most 70 bytes.
+- `mode` is a printable string of 1..16 characters that is not one of the [listed values](#possible-mode-values).
+- `descr` is an empty string, not strict base64, decodes to more than 128 bytes or starts with `EXTAID` when
+  decoded.
+- `hkdf_salt` is present but not a string, empty, not strict base64 or longer than 128 bytes decoded.
+- Detected only after the IKM was obtained (an IKM failure answers 406 first): `type` is not a derivable type
+  (unknown, ML-KEM or ML-DSA), or `mode` is `HPKE` and the target is not `SECP256R1`, `SECP384R1`, `SECP521R1`,
+  `CURVE25519` or `CURVE448`.
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); on EPA, a non-JSON (file upload) body with a valid file name.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `keymgmt:derive` nor `keymgmt:gen` (exact match), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK` (data `keymgmt:derive`); the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- ECDH parent: `kid` is not found or is not a private key with `ECDH` (e.g. an HPKE-only key or an imported public
+  key); `ext_kid` is not found, of another curve or without `ECDH`; `pubkey` has the wrong length for the parent or
+  is not a valid point.
+- HMAC parent (no peer): `kid` is not found or is not an HMAC `SHA2-256` / `SHA2-384` / `SHA2-512` key (SHA3, SHA1
+  and other keys are refused).
+- HKDF, key generation, the key storage (write, read, not ready) or a memory allocation failed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The device is not initialised.
+- The user part of the key storage is full.
+- The derived key is already stored (same KID): the same parent, peer, salt and type were used before. Use the
+  existing key, or another `hkdf_salt`.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory for the reply, or the reply could not be built. The key is stored already (a repeated request
+  gives 409).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 409 (not initialised) → 403
+(scope / role) → 400 (`kid` → `label` → `type` format → `ext_kid` / `pubkey` → `mode` → `descr` → `hkdf_salt`) →
+IKM (406) → 400 (target `type` not derivable, `HPKE` with a non-HPKE target) → HKDF and storage (406 / 409) → 200.
+
+</details>
+
+#### Possible `type` values
+
+The key types are described in [Create a key](create-a-key.mdx#possible-type-values). L is the HKDF output length;
+the info string is `encedo-derive:v1:` followed by the value in lowercase.
+
+| Value | L (bytes) | Use of the HKDF output | Flags of the new key |
+|---|---|---|---|
+| SECP256R1 | 40 | reduced to the private key d in [1, n − 1] | `PKEY` + the `mode` flags |
+| SECP384R1 | 56 | reduced to d | `PKEY` + the `mode` flags |
+| SECP521R1 | 74 | reduced to d | `PKEY` + the `mode` flags |
+| SECP256K1 | 40 | reduced to d | `PKEY` + the `mode` flags (`HPKE` → 400) |
+| CURVE25519 | 32 | the X25519 private key | `PKEY,ECDH`; `PKEY,ECDH,ECDH_RAW` with `ECDH_RAW` / `ECDH_RAW,ExDSA`; `PKEY,HPKE` with `HPKE` |
+| CURVE448 | 56 | the X448 private key | as `CURVE25519` |
+| ED25519 | 32 | the Ed25519 seed | `PKEY,ExDSA`; `PKEY,ECDH,ExDSA` with `ECDH` / `ECDH,ExDSA`; `PKEY,ECDH,ECDH_RAW,ExDSA` with `ECDH_RAW` / `ECDH_RAW,ExDSA` |
+| ED448 | 57 | the Ed448 seed | `PKEY,ExDSA` |
+| SHA2-256 | 32 | the HMAC key | no flag |
+| SHA2-384 | 48 | the HMAC key | no flag |
+| SHA2-512 | 64 | the HMAC key | no flag |
+| SHA3-256 | 32 | the HMAC key | no flag |
+| SHA3-384 | 48 | the HMAC key | no flag |
+| SHA3-512 | 64 | the HMAC key | no flag |
+| SHA1 | 20 | the HOTP / TOTP seed | no flag |
+| AES128 | 16 | the AES key | no flag |
+| AES192 | 24 | the AES key | no flag |
+| AES256 | 32 | the AES key (also ChaCha20-Poly1305) | no flag |
+
+A derived key never has `ATT`; its stored `type` string is, for example, `PKEY,ExDSA,SECP256R1` or `AES256`.
+
+#### Possible `mode` values
+
+The values and their meaning are those of [Create a key](create-a-key.mdx#possible-mode-values); here they apply
+to the new key.
+
+| Value | Description |
+|---|---|
+| ECDH | SECP\* targets: `ECDH`; `ED25519`: `ECDH` added to `ExDSA`. |
+| ExDSA | SECP\* targets: `ExDSA`. |
+| ECDH,ExDSA | SECP\* targets: `ECDH,ExDSA`; `ED25519`: `ECDH` added. |
+| ECDH_RAW | As `ECDH`, plus `ECDH_RAW` (raw ECDH secret without the device policy `raw_ecdh_enabled`); also for `CURVE25519` / `CURVE448` targets. |
+| ECDH_RAW,ExDSA | As `ECDH,ExDSA`, plus `ECDH_RAW`; `CURVE25519` / `CURVE448`: `ECDH,ECDH_RAW`. |
+| HPKE | HPKE-only key pair (no `ECDH` / `ExDSA`): targets `SECP256R1`, `SECP384R1`, `SECP521R1`, `CURVE25519`, `CURVE448`; other targets → 400. |
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `kid` | String | KID of the new key, 32 lowercase hex characters (first 16 bytes of the SHA-1 of its public key, or of the secret for a symmetric key). Always present. |
+| `created` | Integer | Creation time, unix epoch seconds. |
+| `type` | String | Flags followed by the type name, e.g. `PKEY,ExDSA,SECP256R1`. |
+| `label` | String | The stored label. |
+| `descr` | String | The stored description, base64; present only when one was set. |
+| `updated` | Integer | Equal to `created` for a new key. |
+| `pubkey` | String | Public key of the new key, base64 (format per type as in [Create a key](create-a-key.mdx#possible-type-values)); only with `return_pubkey: true` for an asymmetric target. |
+
+:::warning
+Keys derived by firmware 1.2.x cannot be reproduced with 1.3.0 or later: the KDF changed from HKDF-SHA256 to
+HKDF-SHA512, and the length of the ECDH input was corrected.
+:::
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:derive` or `keymgmt:gen` exactly (1.2.2: prefix match).
+- New: derivation from a stored HMAC key (no peer), `hkdf_salt`, `return_pubkey`, the `SHA1` target, and the reply
+  with the stored attributes (1.2.2: `kid` only).
+- Sending both `ext_kid` and `pubkey`, or an invalid `ext_kid`, gives 400 (1.2.2: `ext_kid` took precedence).
+- New `mode` values `HPKE` and (1.3.1) `ECDH_RAW` / `ECDH_RAW,ExDSA`.
+- 1.3.1: a `descr` starting with `EXTAID` is refused (400); the audit entry carries the parent KID too.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_KEY_DERIVE | LOG_RESULT_OK | 200; data: the new KID, the parent `kid`, then the key storage counters after the operation (live records, used 32-byte chunks; uint32 LE each; absent when the storage cannot be walked): 16 + 16 + 4 + 4 bytes |
+| LOG_TYPE_KEY_DERIVE | LOG_RESULT_FAILED | 406; 409 from the key storage (full, same KID); no data |
+| LOG_TYPE_KEY_DERIVE | LOG_RESULT_ERROR | 400 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `keymgmt:derive` |
+
+See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [DERIVE-1. ECDH into a NIST or secp256k1 key](../../crypto-flows/derive.mdx#fig-derive-1)
+- [DERIVE-2. ECDH into an X25519, X448, Ed25519 or Ed448 key](../../crypto-flows/derive.mdx#fig-derive-2)
+- [DERIVE-3. ECDH into a symmetric key](../../crypto-flows/derive.mdx#fig-derive-3)
+- [DERIVE-4. Key hierarchy from a stored HMAC key](../../crypto-flows/derive.mdx#fig-derive-4)

@@ -1,0 +1,113 @@
+---
+title: "Authorization"
+description: "How a client obtains a bearer token: one-time initialisation, local passphrase login (User or Master) and login with a paired external authenticator."
+---
+
+Almost every API call needs a bearer token, `Authorization: Bearer <token>`. The `/api/auth/*` endpoints are the
+only way to obtain one. They work over plain HTTP as well as HTTPS and exist in both builds (PPA and EPA). The
+initialisation, the local login and the external-authenticator login are open (no token, no scope): the credential
+is a JWT that the client signs and sends in the request body. Only the pairing of an external authenticator
+(`ext/init`, `ext/validate`, `ext/mac`) needs a bearer token of role `U` with the scope `auth:ext:pair` or
+`system:config`.
+
+| Page | Use it to | Token issued |
+|---|---|---|
+| [Initialisation](initialisation.mdx) | Personalise a factory-fresh (or wiped) device once: upload the configuration and the User and Master public keys | `system:config`, role `U`, 8 h |
+| [User authentication](user-authentication.mdx) | Log in locally with a key derived from the User or Master passphrase | the requested scope, role `U` or `M`, up to 12 h |
+| [External authenticator](external-authenticator/index.mdx) | Pair a mobile authenticator app, then log in with an approval in the app | the approved scope, role ExtAuth |
+
+The roles and what each scope grants are described in
+[Users, roles and access scope](../../../preliminary/general-information.md#users-roles-and-access-scope) and the
+[access matrix](../../../preliminary/general-information.md#access-matrix); the claims of an issued token in
+[Bearer token (JWT)](../../../preliminary/general-information.md#bearer-token-jwt).
+
+## Challenge and response
+
+Initialisation and local login follow the same two steps:
+
+1. **Challenge.** `GET /api/auth/init` or `GET /api/auth/token` returns the device's session public key `spk`
+   and a fresh device nonce `jti`.
+2. **Response.** The client signs a JWT with a key agreed with `spk`, puts the `jti` in it, and posts it
+   (`init` or `auth`). The device checks the signature and the nonce and issues a bearer token.
+
+The User and Master credentials are X25519 key pairs that the client application derives deterministically from
+the User and Master passphrases. The device stores only the two public keys (`userkey`, `masterkey`, set at the
+initialisation); the passphrases and the private keys never leave the client.
+
+### Signed request JWT {/* #signed-request-jwt */}
+
+The `init` and `auth` JWTs are compact HS256 JWTs (base64url segments) with an extra header member:
+
+```json
+{ "alg": "HS256", "typ": "JWT", "ecdh": "x25519" }
+```
+
+`"ecdh": "x25519"` tells the device that the HMAC key is not a shared secret but the X25519 agreement of two
+keys: the client computes X25519(client private key, `spk`), the device computes X25519(session private key,
+`iss`), and both get the same 32 bytes. The claim `iss` therefore carries the client's X25519 public key. The
+HMAC-SHA256 key is the raw 32-byte X25519 output.
+
+Binary claims (`iss`, `jti`, keys) are standard base64 with padding, exactly 32 bytes decoded; the device decodes
+them strictly (no URL-safe alphabet, no missing padding, no whitespace).
+
+Example in Node.js (18 or later, no extra packages). The caller supplies the 32-byte X25519 private key that its
+application derives from the passphrase:
+
+```js
+import { createHmac, createPrivateKey, createPublicKey, diffieHellman } from 'node:crypto';
+
+const b64url = (b) => Buffer.from(b).toString('base64url');
+// raw 32-byte X25519 keys wrapped in their fixed DER prefixes
+const x25519Private = (raw) =>
+  createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), raw]), format: 'der', type: 'pkcs8' });
+const x25519Public = (raw) =>
+  createPublicKey({ key: Buffer.concat([Buffer.from('302a300506032b656e032100', 'hex'), raw]), format: 'der', type: 'spki' });
+const rawPublic = (privateKey) => createPublicKey(privateKey).export({ format: 'der', type: 'spki' }).subarray(-32);
+
+// Signs `claims` for the device whose challenge returned `spk`; adds `iss`.
+export function signRequestJwt(privateKeyRaw, spk, claims) {
+  const privateKey = x25519Private(privateKeyRaw);
+  const iss = rawPublic(privateKey).toString('base64');
+  const key = diffieHellman({ privateKey, publicKey: x25519Public(Buffer.from(spk, 'base64')) });
+  const head = b64url(JSON.stringify({ alg: 'HS256', typ: 'JWT', ecdh: 'x25519' }));
+  const body = b64url(JSON.stringify({ iss, ...claims }));
+  const sig = createHmac('sha256', key).update(`${head}.${body}`).digest('base64url');
+  return `${head}.${body}.${sig}`;
+}
+
+// Local login (see User authentication)
+const userPrivateKey = deriveUserKey(passphrase); // 32 bytes, derived by your application
+const host = 'https://my.ence.do';
+const challenge = await (await fetch(`${host}/api/auth/token`)).json();
+const now = Math.floor(Date.now() / 1000);
+const auth = signRequestJwt(userPrivateKey, challenge.spk, {
+  jti: challenge.jti, scope: 'keymgmt:list', iat: now, exp: now + 3600,
+});
+const reply = await fetch(`${host}/api/auth/token`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ auth }),
+});
+const { token } = await reply.json(); // send as "Authorization: Bearer <token>"
+```
+
+### Nonce and session key
+
+- The `jti` of a challenge is accepted **once** and only within **120 s** of its issue. Use a fresh challenge for
+  every attempt, also after a failed one.
+- `spk` is the device's per-boot session key. It changes at every power-up and reboot, and at a remote lock
+  (check-in action `L`). All tokens are signed with the session key, so they all become invalid at that moment,
+  whatever their `exp`.
+- An issued token is not single-use: send it with every call until it expires.
+
+### Things to know
+
+- Do not send an `Authorization` header to the open endpoints (initialisation and login). They do not need one,
+  and an invalid or expired token in it is refused with 401 before the endpoint runs.
+- The local login and the initialisation depend on the device clock (RTC); see
+  [What is a check-in procedure?](../../../preliminary/general-information.md#what-is-a-check-in-procedure) for
+  how the clock is set from the Encedo backend.
+- Error replies of these endpoints have an empty body; a 401 carries `WWW-Authenticate: Bearer realm="hem"` and
+  closes the connection. See [Status codes](../../../preliminary/general-information.md#status-codes).
+
+<DocCardList />

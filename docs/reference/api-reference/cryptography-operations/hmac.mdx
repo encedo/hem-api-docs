@@ -1,0 +1,395 @@
+---
+title: "HMAC"
+description: "Computes and verifies HMACs inside the device, keyed with a stored HMAC key or with the ECDH shared secret of a stored private key and a peer key."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:use:<KID>" />
+
+where `<KID>` is the Key ID sent in `kid`. One value of the token `scope` (the string, or one of the first 8 elements
+of an array) must equal `keymgmt:use:<kid>` exactly, compared case-sensitively with `kid` as sent (a `kid` written
+in upper-case hex needs the same spelling in the scope). A master token (role `M`) is refused even with that scope.
+No scope is needed for a peer key given as `ext_kid`.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and
+EPA). Binary fields are strict base64 (RFC 4648 §4, `+/` alphabet, `=` padding, no whitespace, never base64url),
+see [Encoding](../../../preliminary/protocol.md#encoding).
+:::
+
+Both operations work in one of three **key modes**, selected by the optional fields `ext_kid` and `pubkey`:
+
+| Mode | Fields sent | HMAC key | Hash |
+|---|---|---|---|
+| 0 | neither `ext_kid` nor `pubkey` | the stored HMAC key `kid` (types `SHA2-256`, `SHA2-384`, `SHA2-512`, `SHA3-256`, `SHA3-384`, `SHA3-512`) | the hash of the key type; `alg` is validated but ignored |
+| 1 | `ext_kid` | the raw ECDH shared secret of the private key `kid` and the public key stored under `ext_kid` | `alg`, required |
+| 2 | `pubkey` (no `ext_kid`) | the raw ECDH shared secret of the private key `kid` and the raw peer public key `pubkey` | `alg`, required |
+
+If both `ext_kid` and `pubkey` are sent, `ext_kid` wins (`pubkey` is still validated). In modes 1 and 2, `kid` must
+be a private key with the `ECDH` flag (`SECP256R1`, `SECP384R1`, `SECP521R1`, `SECP256K1`, `CURVE25519`,
+`CURVE448`, or `ED25519` with `ECDH`, which is used as X25519); a stored `ext_kid` must carry `ECDH` and be of the
+same curve (X25519 and Ed25519 with `ECDH` are interchangeable). The shared secret is used as the HMAC key as it is,
+without a KDF: the peer, who holds the other private key, computes the same secret and therefore the same HMAC. This
+gives two parties a message authentication code without a pre-shared key and without the shared secret leaving the
+device ([HMAC-2](../../crypto-flows/hmac-otp.mdx#fig-hmac-hash-2)).
+
+## Compute an HMAC
+
+<Endpoint method="POST" path="/api/crypto/hmac/hash" operationId="postCryptoHmacHash" />
+
+Computes the HMAC of `msg` and returns it in `mac`. In mode 0 the key is a stored HMAC key that never leaves the
+device ([HMAC-1](../../crypto-flows/hmac-otp.mdx#fig-hmac-hash-1)): use it to authenticate data, to compute keyed
+fingerprints or pseudonyms, or as the HMAC step of a protocol. In modes 1 and 2 the key is the ECDH shared secret with
+a peer ([HMAC-2](../../crypto-flows/hmac-otp.mdx#fig-hmac-hash-2)).
+
+Every failure of the operation itself is answered with **406** on this endpoint: also an unknown `kid`, a key
+storage that is not ready, a key of the wrong type and a missing `alg` in modes 1 and 2. There is no 404 or 409 from
+the key lookup here.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: a stored HMAC key (`SHA2-*` / `SHA3-*`; `SHA1` OTP keys and AES keys are refused). Modes 1/2: a private key with `ECDH`. |
+| `msg`<Req /> | String | Message to authenticate, strict base64, 1..2048 bytes decoded. |
+| `alg` | String | Hash of the HMAC, see [Possible `alg` values](#possible-alg-values). Required in modes 1/2 (missing → 406); in mode 0 validated but ignored. A non-string or unknown value → 400. |
+| `ext_kid` | String | Optional, selects mode 1: KID of a stored peer public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: raw peer public key, strict base64, at most 70 bytes decoded. The length must match the curve of `kid`: compressed X9.63 point for `SECP256R1` / `SECP256K1` (33 B), `SECP384R1` (49 B), `SECP521R1` (67 B); 32 B for an X25519 or Ed25519 `kid` (X25519 u-coordinate, little-endian, not an Ed25519 point); 56 B for X448. |
+
+#### Request examples
+
+Mode 0, stored HMAC key:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "SGVsbG8gd29ybGQ="
+}
+```
+
+Mode 1, ECDH with a stored peer key:
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "ext_kid": "ffeeddccbbaa99887766554433221100",
+  "alg": "SHA2-256",
+  "msg": "SGVsbG8gd29ybGQ="
+}
+```
+
+Mode 2, ECDH with a raw P-256 peer key (`kid` is a `SECP256R1` key with `ECDH`):
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "pubkey": "A9lp/dOh7WYhlVU2HINW8vEUtEWhlQe7DqDsbf2CluRD",
+  "alg": "SHA2-384",
+  "msg": "SGVsbG8gd29ybGQ="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "mac": "FjtgharP9Bk+Y4it0vccQWaLsNX6H0RpjrPY/SJHbJE="
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `alg` is present but not a string or not one of the six names.
+- `ext_kid` is present but not a string or not 32 hex characters.
+- `pubkey` is present but not a string, not strict base64 or longer than 70 bytes decoded (also when `ext_kid`
+  wins).
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; on EPA, a body not sent
+  as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- `kid` is not found, or the key storage is not ready.
+- Mode 0: `kid` is not an HMAC key (an asymmetric key, an AES key or a `SHA1` OTP key).
+- Modes 1/2: `alg` is missing; `kid` is not a private key with `ECDH`; `ext_kid` is not found, has no `ECDH` or is
+  of another curve; `pubkey` has the wrong length for the curve or is not a valid point; the ECDH computation failed.
+- The HMAC computation failed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory inside the operation (HMAC context, peer key, converted key).
+- The reply could not be built after the MAC was computed (the audit entry `OK` is already written).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg`, `alg`, `ext_kid`, `pubkey`) → operation (406 / 500) → 200.
+
+</details>
+
+#### Possible `alg` values
+
+| Value | Description |
+|---|---|
+| SHA2-256 | HMAC-SHA2-256, 32-byte MAC |
+| SHA2-384 | HMAC-SHA2-384, 48-byte MAC |
+| SHA2-512 | HMAC-SHA2-512, 64-byte MAC |
+| SHA3-256 | HMAC-SHA3-256, 32-byte MAC |
+| SHA3-384 | HMAC-SHA3-384, 48-byte MAC |
+| SHA3-512 | HMAC-SHA3-512, 64-byte MAC |
+
+In mode 0 the hash is the one of the stored key type (the key types have the same names, see
+[Create a key](../key-management/create-a-key.mdx#possible-type-values)).
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `mac` | String | HMAC value, base64 of 32 / 48 / 64 bytes (SHA\*-256 / -384 / -512) |
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:use:<kid>` exactly.
+- Binary fields must be strict base64; an optional field sent with a wrong JSON type (also `null`) is answered
+  with 400.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_HMAC_HASH | LOG_RESULT_OK | 200; data: the KID. Written before the reply is built, so a later 500 still leaves the entry |
+| LOG_TYPE_CRYPTO_HMAC_HASH | LOG_RESULT_FAILED | 406, and 500 from the operation |
+| LOG_TYPE_CRYPTO_HMAC_HASH | LOG_RESULT_ERROR | 400 (also before the scope check, then with an empty subject) |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 404, 409, 418 and the request-level codes are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [HMAC-1. Stored HMAC key](../../crypto-flows/hmac-otp.mdx#fig-hmac-hash-1)
+- [HMAC-2. HMAC keyed with the ECDH secret (modes 1 and 2)](../../crypto-flows/hmac-otp.mdx#fig-hmac-hash-2)
+
+## Verify an HMAC
+
+<Endpoint method="POST" path="/api/crypto/hmac/verify" operationId="postCryptoHmacVerify" />
+
+Recomputes the HMAC of `msg` with the same key modes as [Compute an HMAC](#postCryptoHmacHash) and compares it with
+`mac` in constant time ([HMACV-1](../../crypto-flows/hmac-otp.mdx#fig-hmac-verify-1),
+[HMACV-2](../../crypto-flows/hmac-otp.mdx#fig-hmac-verify-2)). The expected MAC is never returned: the caller learns
+only whether its `mac` matches.
+
+:::warning
+A valid request is **always answered with 200**: `{"verified": true}` or `{"verified": false}`. A wrong MAC is not an
+HTTP error, so read the `verified` field. `false` is also the answer when no MAC could be computed from the given key
+and mode (see [Response data](#response-data-for-successful-operation-1)).
+:::
+
+The status mapping differs from [Compute an HMAC](#postCryptoHmacHash): in mode 0 an unknown or unsuitable symmetric
+`kid` is 404; in modes 1 and 2 every key or ECDH failure is `verified: false`.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:use:<kid>` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, 32 hex characters (either case; the scope must use the same spelling). Mode 0: a stored HMAC key. Modes 1/2: a private key with `ECDH`. |
+| `msg`<Req /> | String | The message, strict base64, 1..2048 bytes decoded. |
+| `mac`<Req /> | String | MAC to check, strict base64, at most 68 bytes decoded. A length other than the digest size of the hash gives `verified: false`. |
+| `alg` | String | Hash of the HMAC, see [Possible `alg` values](#possible-alg-values). Required in modes 1/2 (missing → `verified: false`); in mode 0 validated but ignored. A non-string or unknown value → 400. |
+| `ext_kid` | String | Optional, selects mode 1: KID of a stored peer public key (32 hex) with `ECDH` and the curve of `kid`. Wins over `pubkey`. |
+| `pubkey` | String | Optional, selects mode 2 when `ext_kid` is absent: raw peer public key, strict base64, at most 70 bytes decoded; lengths as in [Compute an HMAC](#postCryptoHmacHash). |
+
+#### Request example
+
+```json
+{
+  "kid": "00112233445566778899aabbccddeeff",
+  "msg": "SGVsbG8gd29ybGQ=",
+  "mac": "FjtgharP9Bk+Y4it0vccQWaLsNX6H0RpjrPY/SJHbJE="
+}
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+```json
+{
+  "verified": true
+}
+```
+
+The request was valid; the outcome is in `verified` (`true` or `false`).
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON.
+- `kid` is missing, not a string or not 32 hex characters.
+- `msg` is missing, not a string, not strict base64, empty or longer than 2048 bytes decoded.
+- `mac` is missing, not a string, not strict base64, empty or longer than 68 bytes decoded.
+- `alg` is present but not a string or not one of the six names.
+- `ext_kid` is present but not a string or not 32 hex characters.
+- `pubkey` is present but not a string, not strict base64 or longer than 70 bytes decoded.
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); a JSON body with more than 128 structural tokens; on EPA, a body not sent
+  as `application/json`.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token has no scope value equal to `keymgmt:use:<kid>` (exact, case-sensitive, `kid` as sent; only the first 8
+  array values count), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- Mode 0: `kid` is not found, the key storage is not ready or cannot be read, or the stored key is a symmetric key
+  that is not an HMAC key (AES, `SHA1`).
+- A query string or any suffix was added to the path (exact route); on PPA also a non-JSON (upload) POST to this
+  path.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory inside the operation (HMAC context, peer key, converted key).
+- Request level: the request could not be buffered (out of memory).
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 400
+(body not JSON, `kid`) → 403 (scope / role) → 400 (`msg`, `mac`, `alg`, `ext_kid`, `pubkey`) → key lookup (mode 0:
+404) → comparison → 200.
+
+</details>
+
+#### Possible `alg` values
+
+The values of [Compute an HMAC](#possible-alg-values).
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `verified` | Boolean | `true`: the MAC matches. `false`: it does not (also a `mac` of another length than the digest), or no MAC could be computed: an asymmetric `kid` in mode 0; in modes 1/2 `alg` missing, `kid` or `ext_kid` not found, key storage not ready, `kid` not a private key with `ECDH`, a peer key of the wrong type, curve or length or not a valid point, any ECDH failure. |
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:use:<kid>` exactly.
+- Binary fields must be strict base64; an optional field sent with a wrong JSON type (also `null`) is answered
+  with 400.
+- The operation is logged with its own event `LOG_TYPE_CRYPTO_HMAC_VERIFY` (1.2.2: `LOG_TYPE_CRYPTO_HMAC_HASH`).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_CRYPTO_HMAC_VERIFY | LOG_RESULT_OK | 200 with `verified: true`; data: the KID |
+| LOG_TYPE_CRYPTO_HMAC_VERIFY | LOG_RESULT_FAILED | 200 with `verified: false`; data: the KID |
+| LOG_TYPE_CRYPTO_HMAC_VERIFY | LOG_RESULT_FAILED | 404 from the key lookup, 500 from the operation; no data |
+| LOG_TYPE_CRYPTO_HMAC_VERIFY | LOG_RESULT_ERROR | 400 |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the required scope `keymgmt:use:<kid>` |
+
+401, 409, 418, the route 404 and the request-level codes are not logged. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [HMACV-1. Stored HMAC key](../../crypto-flows/hmac-otp.mdx#fig-hmac-verify-1)
+- [HMACV-2. HMAC keyed with the ECDH secret (modes 1 and 2)](../../crypto-flows/hmac-otp.mdx#fig-hmac-verify-2)

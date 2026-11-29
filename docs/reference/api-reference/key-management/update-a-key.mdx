@@ -1,0 +1,195 @@
+---
+title: "Update a key"
+description: "Changes the label and / or the description of a stored key; the key material, its type and its KID stay the same."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:upd" />
+
+The token must carry exactly the scope `keymgmt:upd`; a master token (role `M`) is refused even with that scope.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+:::
+
+## Update a key
+
+<Endpoint method="POST" path="/api/keymgmt/update" operationId="postKeymgmtUpdate" />
+
+Changes the `label` and / or the `descr` of a stored key record and sets `updated` to the current device time.
+`created`, the KID, the type (flags) and the key material do not change; the usage flags of a key cannot be changed
+(create, import or derive a new key instead). See [UPDATE-1](../../crypto-flows/key-management.mdx#fig-update-1).
+
+Each field is handled on its own:
+
+| Request | Result |
+|---|---|
+| `label` present | the new label (a label cannot be removed) |
+| `label` absent | the stored label is kept |
+| `descr` a base64 string | replaces the stored description as a whole |
+| `descr` `""` | removes the description |
+| `descr` absent | the stored description is kept |
+| neither `label` nor `descr` | 400 |
+
+The record is read first; when it cannot be read (404 / 406 / 409) nothing is written. The record is then
+rewritten: the new version is appended at the end of the key storage and the old one is wiped, so the key moves to
+the end of [`GET /api/keymgmt/list`](list-the-keys.mdx#getKeymgmtList). If the old record cannot be wiped, the new
+one is wiped again and the key keeps its old attributes (406). The update needs free space for one record in the
+user part of the key storage (409 when full).
+
+Some records are protected:
+
+- **System records** (type `GENERIC_DER`: the TLS private key and certificate, the EPA attestation key and
+  certificate) are read-only, because the device finds them by their description: 409. They can only be
+  [deleted](delete-a-key.mdx#deleteKeymgmtDeleteKid).
+- **Paired authenticator apps** (records whose description starts with `EXTAID`) take a new `label`, but a request
+  that carries `descr` (also `""`) is refused with 409. To unpair an app, delete its record.
+- A new `descr` whose decoded bytes start with `EXTAID` is refused for every record (400).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:upd` |
+| Content-Type<Req /> | String | `application/json` |
+
+#### Request Body
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | KID of the record, exactly 32 hex characters (either case). |
+| `label` | String | New label, 1..64 printable ASCII characters (0x20..0x7E). Absent: the stored label is kept. At least one of `label` and `descr` must be present. |
+| `descr` | String | New description, strict base64, at most 128 bytes decoded; replaces the stored one. `""` removes it; absent: kept. Not a string (e.g. `null`) → 400. Decoded bytes starting with `EXTAID` → 400. Present (also `""`) on a paired authenticator record → 409. |
+
+#### Request examples
+
+New label and description:
+
+```json
+{
+  "kid": "0c1d2e3f405162738495a6b7c8d9eaf0",
+  "label": "k1 (renamed)",
+  "descr": "bmV3IGRlc2NyaXB0aW9u"
+}
+```
+
+New label, the description is kept:
+
+```json
+{ "kid": "0c1d2e3f405162738495a6b7c8d9eaf0", "label": "k1 (renamed)" }
+```
+
+Description removed, the label is kept:
+
+```json
+{ "kid": "0c1d2e3f405162738495a6b7c8d9eaf0", "descr": "" }
+```
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+The attributes are changed. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The body is not JSON, has more than 128 JSON structural tokens or is nested deeper than 8 levels.
+- `kid` is missing, not a string or not exactly 32 hex characters.
+- `label` is present but not a string, empty, longer than 64 characters or not printable ASCII.
+- Neither `label` nor `descr` is present.
+- `descr` is present but not a string (e.g. `null`), or a non-empty string that is not strict base64, decodes to
+  more than 128 bytes or starts with `EXTAID` when decoded.
+- Request level: `Content-Length` is 0 or not a number; a folded header line or an `Origin` header longer than 256
+  characters (the connection is closed); on EPA, a non-JSON (file upload) body with a valid file name.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token does not carry the scope `keymgmt:upd` (exact match), or it is a master token (role `M`).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No record with this KID.
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The record with this KID cannot be read (it fails its integrity check, or a read error).
+- Out of memory, or the key storage could not be written or the old record could not be wiped; the key keeps its
+  old attributes.
+- The update was written, but the cleanup of a leftover copy of the record (from an earlier update interrupted by a
+  reset) failed: the new attributes are already applied and the old record is gone. Check with
+  [`GET /api/keymgmt/get/{kid}`](get-a-public-key.mdx#getKeymgmtGetKid).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- A software install is in progress or (PPA) the disks are being formatted.
+- The device is not initialised.
+- The record is a `GENERIC_DER` system record (read-only).
+- The request carries `descr` for a paired authenticator record (description starting with `EXTAID`).
+- The key storage is not ready, or its user part has no room for the rewritten record.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Request level only: the request could not be buffered (out of memory). Not audit-logged.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 409 (not initialised) → 403
+(scope / role) → 400 (`kid` → `label` when present → neither field → `descr` when present) → record read (404 / 406
+/ 409) → 409 (system record, or `descr` on a paired authenticator record) → write: 404 / 406 / 409 / 200.
+
+</details>
+
+:::note Changed in 1.3
+- The scope must match `keymgmt:upd` exactly (1.2.2: prefix match).
+- System records (`GENERIC_DER`) are read-only (409).
+- 1.3.1: each field on its own. `label` is optional (it was required), an absent `descr` keeps the stored
+  description and a non-string `descr` gives 400 (an absent, empty or non-string `descr` removed it, so an update of
+  the label alone lost the description). A request with neither field gives 400. The `EXTAID` prefix is reserved.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_KEY_ATTRIBUTES_CHANGED | LOG_RESULT_OK | 200; data: the KID followed by the key storage counters after the operation (live records, used 32-byte chunks; uint32 LE each; absent when the storage cannot be walked) |
+| LOG_TYPE_KEY_ATTRIBUTES_CHANGED | LOG_RESULT_FAILED | 404, 406 and the 409s after the body checks (system record, paired authenticator record, key storage not ready or full); data: the KID, followed by the counters when the write was attempted |
+| LOG_TYPE_KEY_ATTRIBUTES_CHANGED | LOG_RESULT_ERROR | 400; no KID |
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `keymgmt:upd` |
+
+See [Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [UPDATE-1. Change label and description](../../crypto-flows/key-management.mdx#fig-update-1)

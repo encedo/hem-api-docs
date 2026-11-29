@@ -1,0 +1,346 @@
+---
+title: "Key management"
+description: "Crypto flows of Create, Import, Get, List, Search, Update, Delete: one figure per variant, request fields, what happens inside the HEM, response fields."
+---
+
+import FigCreate1 from './figures/fig-create-1.svg';
+import FigCreate2 from './figures/fig-create-2.svg';
+import FigCreate3 from './figures/fig-create-3.svg';
+import FigCreate4 from './figures/fig-create-4.svg';
+import FigImport1 from './figures/fig-import-1.svg';
+import FigImport2 from './figures/fig-import-2.svg';
+import FigGet1 from './figures/fig-get-1.svg';
+import FigGet2 from './figures/fig-get-2.svg';
+import FigGet3 from './figures/fig-get-3.svg';
+import FigList1 from './figures/fig-list-1.svg';
+import FigSearch1 from './figures/fig-search-1.svg';
+import FigSearch2 from './figures/fig-search-2.svg';
+import FigUpdate1 from './figures/fig-update-1.svg';
+import FigDelete1 from './figures/fig-delete-1.svg';
+
+<AnnexLegend />
+
+## Create {/* #annex-create */}
+
+A new key generated in the HEM from the Hash_DRBG (seeded from the TRNG) and stored with the `ATT` flag. Access: scope `keymgmt:gen` (role `M` refused), TLS.
+
+Endpoint: [`POST /api/keymgmt/create`](../api-reference/key-management/create-a-key.mdx#postKeymgmtCreate)
+
+### CREATE-1. NIST or secp256k1 key pair {/* #fig-create-1 */}
+
+A random private key on the curve: len(n) + 8 random bytes reduced to d = (c mod (n − 1)) + 1 (FIPS 186-5 A.2.1, the same reduction as [DERIVE-1](./derive.mdx#fig-derive-1)).
+
+<AnnexFigure svg={FigCreate1} caption={"CREATE-1. NIST or secp256k1 key pair: random material from the Hash_DRBG, key generation and storage; KID and metadata are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `type` | `SECP256R1`, `SECP384R1`, `SECP521R1`, `SECP256K1` |
+| `mode` | the flags as given: `ECDH`, `ExDSA` or `ECDH,ExDSA`; `ECDH_RAW` → `ECDH,ECDH_RAW`, `ECDH_RAW,ExDSA` → `ECDH,ECDH_RAW,ExDSA` (the raw ECDH secret is returned without the `raw_ecdh_enabled` policy, see [ECDH-1](./ecdh.mdx#fig-ecdh-1)); absent = no usage flag; `HPKE` alone (P-256 / P-384 / P-521, not secp256k1): an HPKE-only key, see [SEAL-1](./hpke.mdx#fig-hpke-seal-1) |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `descr` | stored description, optional: base64, at most 128 B decoded; an empty string or a non-string value = absent; a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+| `return_pubkey` | `true`: the public key in the reply (a non-boolean value counts as false) |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(Q, compressed SEC 1)[0..15], always present |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from flash (absent when the read-back fails): unix times, flags + type name (e.g. `ATT,PKEY,ECDH,ExDSA,SECP256R1`), label, description (when set) |
+| `pubkey` | Q compressed, 33 / 49 / 67 / 33 B; only with `return_pubkey: true` |
+
+**Leaves: Q, the KID. Stays: d.**
+
+KID: the first 16 bytes of SHA-1 of the public key (asymmetric) or of the key itself (symmetric). It is deterministic so that a duplicate is found; for a symmetric key it is a key check value.
+
+### CREATE-2. X25519, X448, Ed25519 or Ed448 key pair {/* #fig-create-2 */}
+
+Flags per type: X25519 / X448 `ECDH`, plus `ECDH_RAW` with `mode` `ECDH_RAW` or `ECDH_RAW,ExDSA`, or `HPKE` instead of `ECDH` with `mode` `HPKE` (never `ExDSA`); Ed448 `ExDSA`; Ed25519 `ExDSA`, plus `ECDH` when `mode` contains `ECDH` (the key is then used as X25519, as in [ECDH-5](./ecdh.mdx#fig-ecdh-5)) and plus `ECDH_RAW` with `ECDH_RAW` / `ECDH_RAW,ExDSA`.
+
+<AnnexFigure svg={FigCreate2} caption={"CREATE-2. X25519, X448, Ed25519 or Ed448 key pair: random material from the Hash_DRBG, key generation and storage; KID and metadata are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `type` | `CURVE25519`, `CURVE448`, `ED25519`, `ED448` |
+| `mode` | `CURVE25519` / `CURVE448`: `ECDH_RAW` (also `ECDH_RAW,ExDSA`) → `ECDH,ECDH_RAW`, `HPKE` → `HPKE` instead of `ECDH`, other values ignored; `ED25519`: `ECDH` / `ECDH,ExDSA` → `+ECDH`, `ECDH_RAW` / `ECDH_RAW,ExDSA` → `+ECDH,ECDH_RAW`; `ED448`: ignored; `HPKE` on Edwards keys → 400 |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `descr` | stored description, optional: base64, at most 128 B decoded; an empty string or a non-string value = absent; a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+| `return_pubkey` | `true`: the public key in the reply |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(Q)[0..15], always present |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from flash (absent when the read-back fails): unix times, flags + type name, label, description (when set) |
+| `pubkey` | Q raw: 32 / 56 / 32 / 57 B (X25519 / X448 little-endian); only with `return_pubkey: true` |
+
+**Leaves: Q, the KID. Stays: k or s.**
+
+### CREATE-3. ML-KEM or ML-DSA key pair {/* #fig-create-3 */}
+
+FIPS 203 / FIPS 204 key generation from a random seed; the seed, not the expanded private key, is what the HEM stores.
+
+<AnnexFigure svg={FigCreate3} caption={"CREATE-3. ML-KEM or ML-DSA key pair: random material from the Hash_DRBG, key generation and storage; KID and metadata are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `type` | `MLKEM512`, `MLKEM768`, `MLKEM1024`, `MLDSA44`, `MLDSA65`, `MLDSA87` |
+| `mode` | ML-KEM: `HPKE` adds the `HPKE` flag (an HPKE-only key: no raw `decaps`, see [OPEN-2](./hpke.mdx#fig-hpke-open-2)); ML-DSA with `HPKE` → 400; `ECDH`, `ExDSA`, `ECDH_RAW` and their combinations ignored |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `descr` | stored description, optional: base64, at most 128 B decoded; an empty string or a non-string value = absent; a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+| `return_pubkey` | `true`: the public key in the reply |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(pk)[0..15], always present |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from flash (absent when the read-back fails): unix times, flags + type name (`ATT,PKEY,PQC,…`, `ATT,PKEY,PQC,HPKE,…`), label, description (when set) |
+| `pubkey` | pk: ML-KEM 800 / 1184 / 1568 B, ML-DSA 1312 / 1952 / 2592 B; only with `return_pubkey: true` |
+
+**Leaves: pk, the KID. Stays: the seed.**
+
+### CREATE-4. Symmetric key {/* #fig-create-4 */}
+
+A random HMAC key (L = HashLen), OTP seed (20 B) or AES key (16 / 24 / 32 B). `AES256` is also the key type for ChaCha20-Poly1305.
+
+<AnnexFigure svg={FigCreate4} caption={"CREATE-4. Symmetric key: random material from the Hash_DRBG, key generation and storage; KID and metadata are returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `type` | `SHA2-256/384/512`, `SHA3-256/384/512` (L 32 / 48 / 64), `SHA1` (20, for `crypto/hmac/otp` only), `AES128/192/256` (16 / 24 / 32) |
+| `mode` | no effect, but still validated: `HPKE`, or a printable string of 1..16 chars that is not a valid `mode` → 400 (a non-string, empty or longer value is ignored) |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `descr` | stored description, optional: base64, at most 128 B decoded; an empty string or a non-string value = absent; a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+| `return_pubkey` | ignored |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(K)[0..15], always present |
+| `created`, `type`, `label`, `descr`, `updated` | record read back from flash (absent when the read-back fails): unix times, `ATT` + type name, label, description (when set) |
+| `pubkey` | not present |
+
+**Leaves: the KID (a truncated SHA-1 of K) and the metadata. Stays: K.**
+
+## Import {/* #annex-import */}
+
+Stores an external public key. Private keys and symmetric keys cannot be imported. Access: scope `keymgmt:imp` (role `M` refused), TLS.
+
+Endpoint: [`POST /api/keymgmt/import`](../api-reference/key-management/import-a-key.mdx#postKeymgmtImport)
+
+### IMPORT-1. ECC, X25519, X448, Ed25519 or Ed448 public key {/* #fig-import-1 */}
+
+A peer key for `ext_kid` in ECDH, derive, cipher and HMAC, a recipient key for HPKE seal, or a verification key for `exdsa/verify`. Every key must have the exact length of its type. A SECP\* point gets the full SP 800-56A check (x, y in [0, p − 1], on the curve, order n); a non-canonical x (x ≥ p) is refused, so one key cannot be stored twice under two KIDs. An X25519 key must pass the public-key check (a u-coordinate of 0, 1, p − 1 or more, or with bit 255 set → 400).
+
+<AnnexFigure svg={FigImport1} caption={"Import an ECC, X25519, X448, Ed25519 or Ed448 public key: exact length, full point check for SECP*, u-check for X25519; stored without PKEY and ATT; the KID is returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `pubkey` | Q, strict base64: SECP\* compressed 33 / 49 / 67 / 33 B (uncompressed → 400), X25519 32 B, X448 56 B (little-endian), Ed25519 32 B, Ed448 57 B; exact length |
+| `type` | the curve |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `mode` | SECP\*: `ECDH` / `ExDSA` / both / absent = none; Ed25519: `ECDH` optional; fixed: X25519 / X448 `ECDH`, Ed `ExDSA`; `HPKE` → 400 (a public key needs no flag: `hpke/seal` takes it as it is); `ECDH_RAW` / `ECDH_RAW,ExDSA` → 400 (raw ECDH needs the private key) |
+| `descr` | stored description, optional: base64, 1..128 B decoded; a non-string value is ignored; an empty string, a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(Q)[0..15], Q as sent |
+
+**Leaves: the KID.**
+
+### IMPORT-2. ML-KEM or ML-DSA public key {/* #fig-import-2 */}
+
+For encapsulation to someone else ([KEM-1](./post-quantum.mdx#fig-mlkem-encaps-1), [XWING-1](./post-quantum.mdx#fig-xwing-encaps-1), [SEAL-2](./hpke.mdx#fig-hpke-seal-2)) and for verifying signatures made elsewhere ([DSAV-1](./post-quantum.mdx#fig-mldsa-verify-1) to [DSAV-3](./post-quantum.mdx#fig-mldsa-verify-3)).
+
+<AnnexFigure svg={FigImport2} caption={"Import an ML-KEM or ML-DSA public key: exact length and decoding are checked, the key is stored with the PQC flag; the KID is returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `pubkey` | pk, strict base64: ML-KEM 800 / 1184 / 1568 B, ML-DSA 1312 / 1952 / 2592 B; exact length |
+| `type` | the variant |
+| `label` | stored label, 1..64 printable ASCII, required |
+| `mode` | ignored; still validated: a printable string of 1..16 chars other than `ECDH`, `ExDSA`, `ECDH,ExDSA` → 400 (a non-string, empty or longer value is ignored) |
+| `descr` | stored description, optional: base64, 1..128 B decoded; a non-string value is ignored; an empty string, a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+
+| Response field | Value |
+|---|---|
+| `kid` | SHA-1(pk)[0..15] |
+
+**Leaves: the KID.**
+
+## Get {/* #annex-get */}
+
+Metadata and the public part of one key. Access: scope `keymgmt:get`, `keymgmt:gen` or exactly `keymgmt:use:<kid>` with the KID spelled as in the path (role `M` refused), TLS.
+
+Endpoint: [`GET /api/keymgmt/get/{kid}`](../api-reference/key-management/get-a-public-key.mdx#getKeymgmtGetKid)
+
+### GET-1. Asymmetric key {/* #fig-get-1 */}
+
+ECC, X / Ed, ML-KEM and ML-DSA keys, key pairs or imported public keys. The reply has no `kid` field (it is the path argument).
+
+<AnnexFigure svg={FigGet1} caption={"Get an asymmetric key: metadata and the public key; the private key is never returned."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | path suffix, 32 hex |
+
+| Response field | Value |
+|---|---|
+| `created`, `type`, `label`, `descr`, `updated` | record read back: unix times, flags + type name, label, description (when set) |
+| `pubkey` | the public key, always; sizes as in [CREATE-1](#fig-create-1) … [CREATE-3](#fig-create-3) |
+
+**Leaves: the public key, metadata.**
+
+### GET-2. Symmetric key {/* #fig-get-2 */}
+
+HMAC, OTP and AES keys.
+
+<AnnexFigure svg={FigGet2} caption={"Get a symmetric key: metadata only."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | path suffix, 32 hex |
+
+| Response field | Value |
+|---|---|
+| `created`, `type`, `label`, `descr`, `updated` | record read back: unix times, flags + type name, label, description (when set) |
+
+**Leaves: metadata.**
+
+### GET-3. System record (TLS key, certificate) {/* #fig-get-3 */}
+
+Records of type `GENERIC_DER`: the TLS private key and certificate, on EPA the attestation key and the HEM attestation certificate. The private-key DER itself is never returned.
+
+<AnnexFigure svg={FigGet3} caption={"Get a system record: a TLS or EPA attestation private-key DER gives its public point, a certificate gives its DER."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | path suffix, 32 hex |
+
+| Response field | Value |
+|---|---|
+| `created`, `type`, `label`, `descr`, `updated` | record read back: unix times, flags + type name (`PKEY,GENERIC_DER`, `ATT,PKEY,GENERIC_DER`, `CERT,GENERIC_DER`), label, description (`DNS:<host name>` or `EPA:ATT@<slot>`) |
+| `pubkey` | private-key records (`PKEY,GENERIC_DER`, `ATT,PKEY,GENERIC_DER`): the compressed SEC1 point of the EC key (metadata only when the DER is not an EC key) |
+| `der` | `CERT,GENERIC_DER` records: the certificate DER |
+
+**Leaves: a public point or a certificate.**
+
+## List {/* #annex-list */}
+
+Pages through all stored records, system records and the records of paired authenticator apps included. Access: scope `keymgmt:list` (role `M` refused), TLS.
+
+Endpoint: [`GET /api/keymgmt/list/{offset}/{limit}/pubkey`](../api-reference/key-management/list-the-keys.mdx#getKeymgmtListOffsetLimitPubkey)
+
+### LIST-1. List records {/* #fig-list-1 */}
+
+No private material is returned. A record that fails its flash check takes a page slot (counted in `listed` and `invalid`, absent from `list`). Page with `offset += listed` until `offset + listed ≥ total`.
+
+<AnnexFigure svg={FigList1} caption={"List: a page of up to 15 valid records in storage order; public keys only with the pubkey path segment and the pubkey_in_list policy."} />
+
+| Request field | Becomes |
+|---|---|
+| `offset` | path segment 1: valid records to skip, decimal digits with a value ≤ 999999999 (leading zeros allowed); default 0 when absent |
+| `limit` | path segment 2: page size, same syntax; default 15, capped at 15; `0` gives an empty page |
+| `pubkey` | path segment 3 (after `offset` and `limit`), the literal `pubkey` (case-sensitive); honoured only with the device policy `pubkey_in_list`, otherwise ignored |
+
+| Response field | Value |
+|---|---|
+| `offset`, `deleted`, `invalid`, `total`, `listed` | counters: the offset echoed, deleted records, unreadable records on this page, all valid records, page slots used |
+| `list[]` | kid and metadata per record |
+| `list[].pubkey` | public key of an asymmetric record, only with the segment and the policy; never for `GENERIC_DER` records; a page then ends after 3 ML-KEM / ML-DSA keys |
+
+**Leaves: metadata, public keys on request.**
+
+## Search {/* #annex-search */}
+
+Finds keys by their binary description. TLS required; the body is checked before the token.
+
+Endpoint: [`POST /api/keymgmt/search`](../api-reference/key-management/search-a-key.mdx#postKeymgmtSearch)
+
+### SEARCH-1. With a token {/* #fig-search-1 */}
+
+Search by the binary description with type and flag filters. Token scope `keymgmt:search`, `keymgmt:list` or `auth:ext:pair` (role `M` refused). Continue with `offset += listed` until a page comes back with `listed` 0.
+
+<AnnexFigure svg={FigSearch1} caption={"SEARCH-1. With a token: records whose binary descr matches the pattern, filtered by type and flags, a page of up to 15."} />
+
+| Request field | Becomes |
+|---|---|
+| `descr` | pattern p, required: strict base64, decoded 1..128 B; `^p` prefix, `p$` suffix, `p` substring; `^p$` → 400; records without a descr or with a shorter one never match |
+| `offset`, `limit` | JSON numbers 0..65535: matching records to skip (default 0), page size (default 15, capped at 15) |
+| `type` | exact type filter, optional; `GENERIC_DER` → 400 |
+| `mode` | flag filter, optional: `ECDH`, `ExDSA`, `ECDH,ExDSA`, `HPKE`, `ECDH_RAW`, `ECDH_RAW,ExDSA`; all listed flags must be set (`ECDH` also matches `ECDH_RAW` keys) |
+| `return_pubkey` | `true`: public keys, with the device policy `pubkey_in_search` |
+
+| Response field | Value |
+|---|---|
+| `offset`, `deleted` | the offset echoed, deleted records |
+| `invalid` | unreadable records met from the start of the storage to the end of the page (repeated on every page); they take no page slot |
+| `total` | all valid records, not only matches |
+| `listed` | entries in `list` |
+| `list[]` | matching records |
+| `list[].pubkey` | with `return_pubkey` and the policy; never for `GENERIC_DER` records; a page then ends after 3 ML-KEM / ML-DSA keys |
+
+**Leaves: metadata, public keys on request.**
+
+### SEARCH-2. Without a token {/* #fig-search-2 */}
+
+Token-less lookup for a device that publishes keys by a known description prefix; public keys are never returned. Allowed only when no `Authorization` header is sent, the pattern is a `^` prefix of at least 6 decoded bytes and the device option `allow_keysearch` is on. A request without the header that misses one of the other conditions → 401; a request with a token is handled as in [SEARCH-1](#fig-search-1).
+
+<AnnexFigure svg={FigSearch2} caption={"SEARCH-2. Without a token: records whose binary descr starts with the pattern of at least 6 bytes, filtered by type and flags, a page of up to 15; no public keys."} />
+
+| Request field | Becomes |
+|---|---|
+| `descr` | pattern `^p`, required: strict base64, decoded 6..128 B; prefix match only (a suffix or substring pattern needs a token) |
+| `offset`, `limit` | JSON numbers 0..65535: matching records to skip (default 0), page size (default 15, capped at 15) |
+| `type` | exact type filter, optional; `GENERIC_DER` → 400 |
+| `mode` | flag filter, optional: `ECDH`, `ExDSA`, `ECDH,ExDSA`, `HPKE`, `ECDH_RAW`, `ECDH_RAW,ExDSA`; all listed flags must be set |
+| `return_pubkey` | forced off |
+
+| Response field | Value |
+|---|---|
+| `offset`, `deleted`, `invalid`, `listed` | as in [SEARCH-1](#fig-search-1) |
+| `total` | all valid records, not only matches |
+| `list[]` | matching records |
+| `list[].pubkey` | never |
+
+**Leaves: metadata.**
+
+## Update {/* #annex-update */}
+
+Changes the label and / or the description of a key. Access: scope `keymgmt:upd` (role `M` refused), TLS.
+
+Endpoint: [`POST /api/keymgmt/update`](../api-reference/key-management/update-a-key.mdx#postKeymgmtUpdate)
+
+### UPDATE-1. Change label and description {/* #fig-update-1 */}
+
+Each field on its own: an absent field keeps its stored value, a request with neither `label` nor `descr` → 400. The key, its flags, `created` and its KID stay the same; `updated` is set to the device time. The rewritten record moves to the end of the list. `GENERIC_DER` system records are read-only (409); a paired authenticator record (`descr` starting with `EXTAID`) takes a new `label`, but a request with `descr` → 409.
+
+<AnnexFigure svg={FigUpdate1} caption={"Update: the label and / or the description given are replaced by rewriting the record, an absent field is kept; the key material and the KID do not change."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | 32 hex (body), required |
+| `label` | new label, 1..64 printable ASCII; absent = kept (a label cannot be removed) |
+| `descr` | new description, base64, at most 128 B decoded, replaces the stored one as a whole; absent = kept; `""` removes it; a non-string value (e.g. `null`), a string that is not strict base64 or decoded bytes starting with `EXTAID` → 400 |
+
+| Response field | Value |
+|---|---|
+| body | empty |
+
+**Leaves: nothing.**
+
+## Delete {/* #annex-delete */}
+
+Removes one record. Access: scope `keymgmt:del` (role `M` refused), TLS.
+
+Endpoint: [`DELETE /api/keymgmt/delete/{kid}`](../api-reference/key-management/delete-a-key.mdx#deleteKeymgmtDeleteKid)
+
+### DELETE-1. Delete a record {/* #fig-delete-1 */}
+
+Any record type can be deleted, also the system records: the TLS key and certificate, on EPA the attestation key (`GET /api/system/config/attestation` then answers 409 and no `genuine` token is given until a wipe and a new bootstrap), and the record of a paired authenticator app (this unpairs it). Every record with the KID is wiped, also a second copy left by an interrupted update; the space is reused only after `/api/system/defrag/start`.
+
+<AnnexFigure svg={FigDelete1} caption={"Delete: the record of any type is removed from the key store."} />
+
+| Request field | Becomes |
+|---|---|
+| `kid` | path suffix, 32 hex |
+
+| Response field | Value |
+|---|---|
+| body | empty |
+
+**Leaves: nothing.**

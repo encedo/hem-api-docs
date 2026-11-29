@@ -1,0 +1,197 @@
+---
+title: "Get a public key"
+description: "Returns the attributes of one stored key and its public part: the public key of a key pair, the public point of a TLS key, or a certificate."
+---
+
+<Roles user master={false} ext />
+
+<Scope main="keymgmt:get" alt={["keymgmt:gen", "keymgmt:use:<KID>"]} />
+
+One value of the token scope must be exactly `keymgmt:get`, `keymgmt:gen`, or `keymgmt:use:<KID>` where `<KID>` is
+the KID of the requested key, written exactly as in the path (32 hex characters, compared case-sensitively). A
+master token (role `M`) is refused even with one of them. The per-key scope lets an application read the public key
+of the key it is allowed to use, without access to the other keys.
+
+:::info
+HTTPS only (plain HTTP is answered with 418). The device must be initialised. Available in both builds (PPA and EPA).
+:::
+
+## Get a public key
+
+<Endpoint method="GET" path="/api/keymgmt/get/{kid}" operationId="getKeymgmtGetKid" />
+
+Returns the attributes of one stored record and its public part. Use it to fetch the public key of a key pair (for
+example to give it to a peer for ECDH or HPKE, or to verify signatures elsewhere), to read the TLS certificate of the
+device, or to check the type and flags of a key before you use it. The private or secret part never leaves the
+device.
+
+What the reply carries depends on the record:
+
+| Record | Reply | Figure |
+|---|---|---|
+| Asymmetric key: a key pair (ECC, X25519 / X448, Ed25519 / Ed448, ML-KEM, ML-DSA) or an imported public key | attributes and `pubkey` | [GET-1](../../crypto-flows/key-management.mdx#fig-get-1) |
+| Symmetric key (HMAC, HOTP / TOTP seed `SHA1`, AES) | attributes only | [GET-2](../../crypto-flows/key-management.mdx#fig-get-2) |
+| Private-key system record `PKEY,GENERIC_DER` (TLS private key, EPA attestation key) | attributes and `pubkey`, the compressed SEC 1 point of the EC key (attributes only when the DER is not an EC key); the DER itself is never returned | [GET-3](../../crypto-flows/key-management.mdx#fig-get-3) |
+| Certificate record `CERT,GENERIC_DER` (TLS certificate, EPA HEM attestation certificate) | attributes and `der`, the certificate | [GET-3](../../crypto-flows/key-management.mdx#fig-get-3) |
+
+The format of `pubkey` per key type is in [Possible `type` values](../key-management/create-a-key.mdx#possible-type-values).
+The reply has no `kid` field: the KID is the one in the path. To find KIDs, use
+[List the keys](list-the-keys.mdx#getKeymgmtList) or [Search a key](search-a-key.mdx#postKeymgmtSearch).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `keymgmt:get`, `keymgmt:gen` or `keymgmt:use:<KID>` |
+
+#### Path Parameters
+
+| Name | Type | Description |
+|---|---|---|
+| `kid`<Req /> | String | Key ID, exactly 32 hex characters (either case is accepted; the device emits lowercase). With the scope `keymgmt:use:<KID>` write it as in the token. |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+Generated P-256 key pair:
+
+```json
+{
+  "created": 1794823000,
+  "type": "ATT,PKEY,ECDH,ExDSA,SECP256R1",
+  "label": "k1",
+  "descr": "aGVsbG8=",
+  "updated": 1794823000,
+  "pubkey": "A3k1Zm9vYmFyYmF6cXV4cXV1eHh5enp5MTIzNDU2Nzg5"
+}
+```
+
+TLS certificate record:
+
+```json
+{
+  "created": 1794822410,
+  "type": "CERT,GENERIC_DER",
+  "label": "TLS Certificate",
+  "descr": "RE5TOm15LmVuY2UuZG8=",
+  "updated": 1794822410,
+  "der": "MIIBlTCCATygAwIBAgIUWIxeARXMuL1zzl7p/2G64FKZtwAwCgYIKoZIzj0EAwIwFTETMBEGA1UEAwwKbXkuZW5jZS5kbzAeFw0yNjExMjIxMDAwNDJaFw0zNjExMTkxMDAwNDJaMBUxEzARBgNVBAMMCm15LmVuY2UuZG8wWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQCh7Gjs6cO3oDglrEMLn33dpNKSbvsFVggWanru3VNICcrQqJSde1XY8Tm3PPTAkLOZOPK7SO1PMtHEia+7wXZo2owaDAdBgNVHQ4EFgQUUITNa4HiuaFJZW4LeSAPsTZDYyAwHwYDVR0jBBgwFoAUUITNa4HiuaFJZW4LeSAPsTZDYyAwDwYDVR0TAQH/BAUwAwEB/zAVBgNVHREEDjAMggpteS5lbmNlLmRvMAoGCCqGSM49BAMCA0cAMEQCIApfsS/M2AhZT+kZW7F/0KP4PUYH6AeCixsZin6cYUwEAiAnIFyAXf7+t8FBVZCYWoNbwfbcEyWcDoddcFAOFGWWCA=="
+}
+```
+
+AES-256 key (attributes only, no description set):
+
+```json
+{
+  "created": 1794823050,
+  "type": "ATT,AES256",
+  "label": "data key",
+  "updated": 1794823050
+}
+```
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The path suffix is not exactly 32 hex characters (also a query string). Checked after the token and the scope.
+- Request level: a folded header line or an `Origin` header longer than 256 characters (the connection is closed).
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent, or the token is invalid, expired or longer than 2048 characters.
+- The reply carries `WWW-Authenticate: Bearer realm="hem"`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries none of `keymgmt:get`, `keymgmt:gen`, `keymgmt:use:<KID>` (exact match, `<KID>` as written in
+  the path), or it is a master token (role `M`).
+- With only a `keymgmt:use:` scope, a path suffix that is not 32 characters long also gives 403 (the per-key scope
+  is matched only for a 32-character suffix).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No record with this KID (also a key lost in a broken range of the key chain, see
+  [List the keys](list-the-keys.mdx#getKeymgmtList)).
+- `/api/keymgmt/get` without the trailing slash and KID.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The record with this KID cannot be read (flash CRC error) or its key material cannot be loaded.
+- The key storage is not ready.
+- The search through the key storage stopped at a damaged record before it found the KID, or the key storage is
+  full to its last chunk; in both cases a KID that does not exist also gives 406 instead of 404.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The device is in an FLS (failure) state.
+- The device is not initialised.
+- A software install is in progress or (PPA) the disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="418" title="TLS connection required">
+
+- The request came over plain HTTP; use HTTPS.
+
+</ResponseCode>
+<ResponseCode code="500" title="Internal server error">
+
+- Out of memory (for the reply, for reading the record or for encoding the certificate `der`).
+- The reply could not be built.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (FLS) → 409 (not initialised) → 409 (software install / disk format) → 401 (no token) → 418 (plain HTTP) → 403
+(scope / role) → 400 (KID) → 404 / 406 / 500 → 200.
+
+</details>
+
+#### Response data for successful operation
+
+| Name | Type | Description |
+|---|---|---|
+| `created` | Integer | Creation time, unix epoch seconds from the device clock (counts from 0 until the clock is set). |
+| `type` | String | Flags followed by the type name, comma-separated, e.g. `ATT,PKEY,ECDH,ExDSA,SECP256R1`; flag meanings in [List the keys](list-the-keys.mdx#response-data-for-successful-operation). |
+| `label` | String | Label, 1..64 printable ASCII characters. |
+| `descr` | String | Binary description, base64 (at most 128 bytes decoded); present only when the record has one. |
+| `updated` | Integer | Time of the last attribute change ([update](update-a-key.mdx#postKeymgmtUpdate)); equal to `created` until then. |
+| `pubkey` | String | Public key, base64. Asymmetric keys: format per type as in [Possible `type` values](../key-management/create-a-key.mdx#possible-type-values) (e.g. SECP\* compressed SEC 1 point, X25519 32 bytes little-endian, ML-KEM-768 1184 bytes). `PKEY,GENERIC_DER` records: the compressed SEC 1 point of the EC key. Absent for symmetric keys and certificates. |
+| `der` | String | `CERT,GENERIC_DER` records only: the certificate, DER, base64. |
+
+:::note Changed in 1.3
+- The scopes `keymgmt:get` and `keymgmt:gen` must match exactly (1.2.2: prefix match).
+- New reply fields `created` and `label`; `type` is the full flag string, as in the listing (1.2.2: the algorithm
+  name only).
+- A private-key DER record (TLS key, attestation key) returns its public point instead of the DER.
+- An unknown KID is answered with 404 (1.2.2: 406); a storage read error with 406, out of memory with 500.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data: the token subject and `keymgmt:get` |
+
+Reading a key is not audit-logged; only the scope failure is. See
+[Events and logs](../../../preliminary/general-information.md#events-and-logs).
+
+#### Crypto flows
+
+- [GET-1. Asymmetric key](../../crypto-flows/key-management.mdx#fig-get-1)
+- [GET-2. Symmetric key](../../crypto-flows/key-management.mdx#fig-get-2)
+- [GET-3. System record (TLS key, certificate)](../../crypto-flows/key-management.mdx#fig-get-3)

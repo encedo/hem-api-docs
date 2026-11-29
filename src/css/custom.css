@@ -1,0 +1,367 @@
+/**
+ * Site styling. Infima (Docusaurus' CSS framework) is bundled; the variables below tune it to the
+ * Encedo branding of the original GitBook site: purple accent (#9B34DB), Inter + IBM Plex Mono.
+ */
+
+:root {
+  --ifm-color-primary: #9b34db;
+  --ifm-color-primary-dark: #8e26cf;
+  --ifm-color-primary-darker: #8623c4;
+  --ifm-color-primary-darkest: #6e1da1;
+  --ifm-color-primary-light: #a84ae0;
+  --ifm-color-primary-lighter: #ae55e2;
+  --ifm-color-primary-lightest: #c07fea;
+  --ifm-font-family-base: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --ifm-font-family-monospace: 'IBM Plex Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  --ifm-code-font-size: 90%;
+  --ifm-heading-font-weight: 600;
+  --ifm-navbar-shadow: 0 1px 0 var(--ifm-color-emphasis-200);
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
+  --hem-method-get: #2f6fdb;
+  --hem-method-post: #2e8b57;
+  --hem-method-delete: #c62828;
+  --hem-method-other: #b26a00;
+  --scalar-color-accent: #9b34db;
+}
+
+/* Lighter purple ramp for contrast on dark backgrounds. */
+[data-theme='dark'] {
+  --ifm-color-primary: #b877e8;
+  --ifm-color-primary-dark: #ad64e4;
+  --ifm-color-primary-darker: #a758e2;
+  --ifm-color-primary-darkest: #9540d9;
+  --ifm-color-primary-light: #c38aec;
+  --ifm-color-primary-lighter: #c893ee;
+  --ifm-color-primary-lightest: #d9b3f4;
+  --ifm-background-color: #1a1523;
+  --ifm-background-surface-color: #221b2d;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+  --hem-method-get: #4d86e6;
+  --hem-method-post: #3fa66e;
+  --hem-method-delete: #d84b4b;
+  --scalar-color-accent: #b877e8;
+}
+
+/* ---------------------------------------------------------------- navbar & sidebar */
+.navbar__logo img {
+  height: 2rem;
+}
+.navbar__title {
+  font-weight: 600;
+}
+
+/* GitBook-style sidebar section headers (sidebars.ts `html` items). */
+.sidebar-heading {
+  margin: 1.25rem 0 0.25rem 0.75rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ifm-color-emphasis-600);
+}
+.theme-doc-sidebar-menu > li:first-child .sidebar-heading {
+  margin-top: 0.5rem;
+}
+.menu__link {
+  font-size: 0.9rem;
+}
+.menu__link--active:not(.menu__link--sublist) {
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- content */
+/* Page description rendered as a subtitle (src/theme/DocItem/Content). */
+.doc-subtitle {
+  margin-top: -0.75rem;
+  margin-bottom: 1.75rem;
+  font-size: 1.1rem;
+  line-height: 1.5;
+  color: var(--ifm-color-emphasis-700);
+}
+
+/* Welcome page cover banner. */
+.doc-cover img {
+  width: 100%;
+  max-height: 260px;
+  object-fit: cover;
+  border-radius: var(--ifm-global-radius);
+  margin-bottom: 1rem;
+}
+
+/* GitBook-style link cards (ContentRef and DocCardList). */
+.content-ref {
+  margin-bottom: 1rem;
+}
+.content-ref .card,
+.docCardListItem .card {
+  border: 1px solid var(--ifm-color-emphasis-200);
+  box-shadow: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.content-ref .card:hover,
+.docCardListItem .card:hover {
+  border-color: var(--ifm-color-primary);
+  box-shadow: 0 2px 8px rgba(155, 52, 219, 0.15);
+}
+
+/* Tables: subtle header, no zebra stripes (closer to GitBook). */
+table {
+  display: table;
+  width: 100%;
+  font-size: 0.9rem;
+}
+table thead tr {
+  background: var(--ifm-color-emphasis-100);
+}
+table th {
+  font-weight: 600;
+  text-align: left;
+}
+table tr:nth-child(2n) {
+  background: transparent;
+}
+table td,
+table th {
+  border-color: var(--ifm-color-emphasis-200);
+}
+
+/* Admonitions slightly tighter. */
+.theme-admonition {
+  font-size: 0.95rem;
+}
+
+/* ---------------------------------------------------------------- API reference components */
+.api-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.4rem 0;
+  font-size: 0.9rem;
+}
+.api-meta__label {
+  font-weight: 600;
+  color: var(--ifm-color-emphasis-700);
+}
+.api-meta__label::after {
+  content: ':';
+}
+.api-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.1rem 0.65rem;
+  border-radius: 999px;
+  border: 1px solid var(--ifm-color-emphasis-300);
+  background: var(--ifm-color-emphasis-100);
+  line-height: 1.6;
+}
+.api-role__value {
+  font-weight: 700;
+}
+.api-role--allowed .api-role__value {
+  color: #1f7a45;
+}
+.api-role--denied {
+  opacity: 0.75;
+}
+.api-role--denied .api-role__value {
+  color: #b3261e;
+}
+[data-theme='dark'] .api-role--allowed .api-role__value {
+  color: #5fcf8a;
+}
+[data-theme='dark'] .api-role--denied .api-role__value {
+  color: #ff7b72;
+}
+.api-scope__value {
+  font-size: 0.85rem;
+}
+.api-scope__alt {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.api-scope__alt-label,
+.api-scope__note,
+.api-scope__none {
+  color: var(--ifm-color-emphasis-600);
+}
+
+.api-endpoint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 1rem 0 1.25rem;
+  padding: 0.65rem 0.9rem;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-left: 4px solid var(--ifm-color-primary);
+  border-radius: var(--ifm-global-radius);
+  background: var(--ifm-color-emphasis-100);
+}
+.api-endpoint__url {
+  background: none;
+  border: none;
+  padding: 0;
+  font-size: 0.95rem;
+  word-break: break-all;
+}
+.api-endpoint__host {
+  color: var(--ifm-color-emphasis-600);
+}
+.api-endpoint__param {
+  font-style: normal;
+  font-weight: 600;
+  color: var(--ifm-color-primary);
+}
+.api-method {
+  display: inline-block;
+  min-width: 4.5rem;
+  padding: 0.2rem 0.55rem;
+  border-radius: 4px;
+  text-align: center;
+  font-family: var(--ifm-font-family-monospace);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: #fff;
+  background: var(--hem-method-other);
+}
+.api-method--get {
+  background: var(--hem-method-get);
+}
+.api-method--post {
+  background: var(--hem-method-post);
+}
+.api-method--delete {
+  background: var(--hem-method-delete);
+}
+.api-required {
+  color: var(--ifm-color-danger);
+  font-weight: 700;
+  margin-left: 0.1rem;
+}
+
+/* Response-code tabs. */
+.api-response-codes .tabs__item {
+  font-size: 0.85rem;
+  padding: 0.5rem 0.8rem;
+}
+.api-response-codes__common {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.85rem;
+  margin: 0 0 var(--ifm-spacing-vertical);
+}
+.api-response-codes__empty {
+  color: var(--ifm-color-emphasis-600);
+  font-style: italic;
+  margin: 0;
+}
+
+/* ---------------------------------------------------------------- annex: crypto-flow figures */
+/* Colours of the SVG figures in docs/reference/crypto-flows/figures (class names as drawn by the
+   firmware repository's docs/tools/annex), for the light and the dark theme. */
+.annex-figure,
+.annex-legend {
+  --annex-fg: #17202b;
+  --annex-muted: #5b6676;
+  --annex-soft: #6f7a8a;
+  --annex-lane: #eef0f3;
+  --annex-box: #ffffff;
+  --annex-line: #a3adba;
+  --annex-secret: #b4410f;
+  --annex-out: #1d5fbf;
+  --annex-sans: var(--ifm-font-family-base);
+  --annex-mono: 'IBM Plex Mono', ui-monospace, Consolas, monospace;
+}
+[data-theme='dark'] .annex-figure,
+[data-theme='dark'] .annex-legend {
+  --annex-fg: #e6e9ee;
+  --annex-muted: #9aa4b2;
+  --annex-soft: #8893a1;
+  --annex-lane: #1c222a;
+  --annex-box: #252c35;
+  --annex-line: #5c6775;
+  --annex-secret: #f08a4b;
+  --annex-out: #6ea8ff;
+}
+.annex-figure {
+  margin: 0.5rem 0 1.25rem;
+}
+.annex-figure__scroll {
+  overflow-x: auto;
+  border: 1px solid var(--ifm-color-emphasis-200);
+  border-radius: 6px;
+  padding: 8px;
+}
+.annex-figure svg.flow {
+  display: block;
+  width: 100%;
+  min-width: 760px;
+  height: auto;
+}
+.annex-figure figcaption {
+  color: var(--ifm-color-emphasis-700);
+  font-size: 0.85rem;
+  margin-top: 0.35rem;
+}
+.annex-figure .lane { fill: var(--annex-lane); }
+.annex-figure .lh { font: 600 12px var(--annex-sans); letter-spacing: 0.06em; text-transform: uppercase; fill: var(--annex-fg); }
+.annex-figure .ls { font: 400 10.5px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .box { fill: var(--annex-box); stroke: var(--annex-line); stroke-width: 1; }
+.annex-figure .box.key { stroke: var(--annex-secret); stroke-width: 1.5; }
+.annex-figure .box.out { stroke: var(--annex-out); stroke-width: 1.5; }
+.annex-figure .box.dash,
+.annex-figure .box.ref { stroke-dasharray: 4 3; }
+.annex-figure .box.gate { stroke: var(--annex-muted); stroke-width: 1.2; }
+.annex-figure .box.const { fill: var(--annex-lane); stroke: var(--annex-muted); stroke-width: 1.2; }
+.annex-figure .bc { font: 600 12px var(--annex-mono); fill: var(--annex-secret); }
+.annex-figure .bt { font: 600 12px var(--annex-mono); fill: var(--annex-fg); }
+.annex-figure .bs { font: 400 11px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .ss { font-size: 75%; }
+.annex-figure .ln { fill: none; stroke-width: 1.5; stroke-linejoin: round; }
+.annex-figure .ln.pub { stroke: var(--annex-soft); }
+.annex-figure .ln.sec { stroke: var(--annex-secret); stroke-width: 2.5; }
+.annex-figure .ln.out { stroke: var(--annex-out); stroke-width: 2; }
+.annex-figure .mk.pub { fill: var(--annex-soft); }
+.annex-figure .mk.sec { fill: var(--annex-secret); }
+.annex-figure .mk.out { fill: var(--annex-out); }
+.annex-figure .al { font: 500 11px var(--annex-mono); }
+.annex-figure .al.pub { fill: var(--annex-muted); }
+.annex-figure .al.sec { fill: var(--annex-secret); }
+.annex-figure .al.out { fill: var(--annex-out); }
+.annex-figure .bnd { stroke: var(--annex-muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.annex-figure .bl { font: 400 10.5px var(--annex-mono); fill: var(--annex-muted); }
+.annex-figure .nt { font: italic 400 10.5px var(--annex-sans); fill: var(--annex-muted); }
+.annex-figure .grp { fill: none; stroke: var(--annex-muted); stroke-width: 1.2; stroke-dasharray: 6 4; }
+.annex-figure .or { font: italic 600 11px var(--annex-sans); fill: var(--annex-muted); }
+.annex-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.25rem;
+  font-size: 0.85rem;
+  margin: 0 0 var(--ifm-spacing-vertical);
+}
+.annex-legend__item::before {
+  content: '';
+  display: inline-block;
+  width: 22px;
+  height: 0;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 2px solid;
+}
+.annex-legend__item--pub::before { border-color: var(--annex-soft); border-top-width: 1.5px; }
+.annex-legend__item--sec::before { border-color: var(--annex-secret); border-top-width: 3px; }
+.annex-legend__item--out::before { border-color: var(--annex-out); }
+/* "Leaves / Stays" summary line under each figure's tables. */
+.annex-leaves {
+  font-weight: 600;
+}
+
+/* ---------------------------------------------------------------- footer */
+.footer {
+  border-top: 1px solid var(--ifm-color-emphasis-200);
+  font-size: 0.9rem;
+}

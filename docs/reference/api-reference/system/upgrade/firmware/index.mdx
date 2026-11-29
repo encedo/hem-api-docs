@@ -1,0 +1,413 @@
+---
+title: "Firmware"
+description: "Upload a signed firmware image, have the device verify it and install it through the bootloader (Encedo PPA)."
+---
+
+<Roles user master ext />
+
+<Scope main="system:upgrade" alt="system:config" />
+
+On an initialised device the token must carry exactly the scope `system:upgrade` or `system:config` (any role). On a
+device that is not initialised no token is needed (a token that is sent must still be valid).
+
+:::warning PPA only
+The firmware upload, check and install exist on Encedo PPA only. On Encedo EPA the upload is refused with 400 (413
+when the file name is missing or the body is over 16 MiB), and `check_fw` / `install_fw` answer 404 after the access
+check. The [low level USB mode](low-level-usb-mode.mdx) works in both builds.
+:::
+
+:::info
+TLS is not required: the upgrade is also a last-resort way to deliver fixes to a device whose HTTPS server does not
+run. The image is signed, so its integrity and origin are checked by the device whatever the transport.
+:::
+
+:::danger Upgrading an earlier firmware to 1.3.1
+Firmware 1.3.1 changed the key storage format and has no migration. After an upgrade from an earlier release (1.3.0
+or older) the stored keys, the TLS key and certificate included, cannot be read and HTTPS does not start. Recover the
+device with a [wipe](../../configuration.mdx#wipe-the-device) (`POST /api/system/config` with `wipeout`; it works
+over plain HTTP and in a failure state) and [initialise](../../../authorization/initialisation.mdx) it again. The
+upgrade itself keeps the encryption keys of Disk 1, but the wipe creates new ones: copy the data you need from the
+encrypted disk before you wipe. See [What's new](../../../../../preliminary/whats-new.md).
+:::
+
+## Upgrade procedure {/* #upgrade-procedure */}
+
+A firmware upgrade has three steps, each a separate request:
+
+1. [Upload](#postSystemUpgradeUploadFw) the image with `POST /api/system/upgrade/upload_fw`, as `firmware.bin`
+   (binary image) or `firmware.hex` (Intel HEX).
+2. [Check](#getSystemUpgradeCheckFw) it with `GET /api/system/upgrade/check_fw`. The first call starts the
+   verification in the background (201); poll the same URL (202 while it runs) until it answers 200 (passed) or 406
+   (failed).
+3. [Install](#getSystemUpgradeInstallFw) it with `GET /api/system/upgrade/install_fw`. The device replies 200,
+   restarts into the bootloader, which writes the new firmware, and boots it.
+
+After the restart all tokens are invalid. Poll [`GET /api/system/status`](../../version-and-status.mdx#getSystemStatus)
+until the device answers again: it reports `"fw_upgrade": true` until the next reboot, and
+[`GET /api/system/version`](../../version-and-status.mdx#getSystemVersion) shows the new `fwv`.
+
+Only one image is held at a time. Every upload that gets past the busy check discards the previous image and its
+check result, also when the upload itself then fails, so after a failed upload start again with step 1.
+
+```bash
+# 1. upload (on a device that is not initialised, leave out the Authorization header)
+curl -X POST http://my.ence.do/api/system/upgrade/upload_fw \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/octet-stream" \
+  -H 'Content-Disposition: attachment; filename="firmware.bin"' \
+  --data-binary @firmware.bin
+
+# 2. check: repeat until the status is 200 (passed) or 406 (failed)
+curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" \
+  http://my.ence.do/api/system/upgrade/check_fw
+
+# 3. install: the device restarts about 2 s after the reply
+curl -H "Authorization: Bearer $TOKEN" http://my.ence.do/api/system/upgrade/install_fw
+```
+
+## Upload a firmware image
+
+<Endpoint method="POST" path="/api/system/upgrade/upload_fw" operationId="postSystemUpgradeUploadFw" />
+
+Stores a new firmware image on the device and marks it as uploaded, ready for
+[`check_fw`](#getSystemUpgradeCheckFw). The request body is the raw file: not multipart and not JSON. Any
+`Content-Type` other than `application/json…` makes the request an upload; with a JSON content type the request goes
+to the JSON API, which has no such route (404).
+
+The file name in `Content-Disposition` selects the format: `firmware.bin` for the binary image, `firmware.hex` for
+Intel HEX. An existing file of the same name is replaced. Once the request has passed the access and busy checks
+the previous image and its check result are discarded, before the body is read; a request refused earlier (401, 403,
+409, a missing file name) leaves the previous image in place.
+
+The whole body must arrive within 15 s plus 1 s per 32 KB of `Content-Length` (about 110 s for a 3 MiB image), with
+no gap of more than 5 s; otherwise the upload fails with 406. Every reply to an upload carries `Connection: close`;
+after a failed upload the device closes the connection.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised. |
+| Content-Type | String | `application/octet-stream` recommended. Any value except `application/json…`, or none. |
+| Content-Length<Req /> | Integer | Size of the image in bytes, 1 .. 3 145 727 (less than 3 MiB). |
+| Content-Disposition<Req /> | String | `attachment; filename="firmware.bin"` or `filename="firmware.hex"`. The `filename` parameter is required (name case-insensitive, value quoted or unquoted); the name must be exactly `firmware.bin` or `firmware.hex`, case-insensitive. |
+| Expect | String | Optional `100-continue`: the device answers `HTTP/1.1 100 Continue` after the name, access, busy and size checks, before it reads the body, so a refused upload does not have to be sent. |
+
+#### Request Body
+
+The raw image file (`application/octet-stream`), 1 .. 3 145 727 bytes: the binary image for `firmware.bin`, the
+Intel HEX text for `firmware.hex`. Use the image exactly as published by Encedo; its signature is verified by
+`check_fw`.
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- The whole body was received and stored; the image is ready for `check_fw`. Empty body, `Connection: close`.
+
+</ResponseCode>
+<ResponseCode code="400" title="Incorrect argument(s)">
+
+- The file name is not 1 .. 24 characters of `A-Z a-z 0-9 . _ -` or starts with `.`.
+- The file name is not `firmware.bin` or `firmware.hex` (the previous image has already been discarded).
+- EPA build: every upload is refused.
+- `Content-Length` is 0, not a plain number, or repeated with another value.
+- A folded (continuation) header line, or an `Origin` header longer than 256 characters.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired (also on a device that is not initialised).
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- The request was sent with a JSON `Content-Type`.
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The body ended before `Content-Length` bytes arrived: the client closed the connection, no data for 5 s, or the
+  body deadline (15 s + 1 s per 32 KB) passed.
+- No image is ready afterwards (upload again). The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A `check_fw` verification is still running: poll `check_fw` until it has finished.
+- A software install is in progress (`install_fw`, `install_ui`, `usbmode`).
+- The disks are being formatted.
+- The previous image is kept. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="411" common />
+<ResponseCode code="412" common />
+<ResponseCode code="413" title="Protocol error - request body too big">
+
+- `Content-Disposition` has no `filename` parameter.
+- `Content-Length` is larger than 16 MiB (the previous image is kept).
+- `Content-Length` is 3 MiB (3 145 728 bytes) or more (the previous image has already been discarded).
+- Sent before the body is read; the connection is closed.
+
+</ResponseCode>
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The file could not be created on the device (out of memory, file system error).
+- Writing the file failed (disk full, card error): the upload stops, the rest of the body is not read and the
+  partial file is removed.
+- No image is ready afterwards. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+413 (no file name / over 16 MiB) → 400 (file name rule) → 400 (EPA) → 401 (no token, initialised device) → 403
+(scope) → 409 (check running / install / disk format) → previous image discarded → 413 (3 MiB or more) → 400 (not
+`firmware.bin` / `firmware.hex`) → `100 Continue` → body → 406 / 500 / 200.
+
+</details>
+
+:::note Changed in 1.3
+- The file name must be exactly `firmware.bin` or `firmware.hex` (1.2.2 accepted any `*.bin` / `*.hex` name).
+- Refused with 409 while a check is running or a software install is in progress; 1.3.1: also while the disks are
+  being formatted.
+- 1.3.1: the scope `system:config` is accepted as well as `system:upgrade`.
+- 1.3.1: the whole body must arrive within its deadline, and the connection is closed after a failed upload.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+
+The upload itself is not audit-logged; the install is.
+
+## Check the uploaded firmware
+
+<Endpoint method="GET" path="/api/system/upgrade/check_fw" operationId="getSystemUpgradeCheckFw" />
+
+Verifies the image stored by the last successful [`upload_fw`](#postSystemUpgradeUploadFw). The verification runs as
+a background task: the first call starts it (201), later calls report its state (202 while it runs) and finally the
+result, 200 (passed) or 406 (failed). The result stays until the next upload, so repeated calls after the end keep
+answering 200 or 406. Poll every second or so; the call does not change anything else.
+
+The image passes when all of these hold:
+
+- Its Ed25519 signature verifies with the publisher key of the firmware that is running now, so only images
+  published by the same publisher (Encedo) are accepted.
+- Its footer describes the same application area (address, length) and footer version as the running firmware.
+- Its version is not lower than the running one. The same version is accepted (re-install); an older release fails
+  even when it is correctly signed: there is no downgrade.
+- Intel HEX only: the first data record starts at the application address and the decoded image is not longer than
+  the application area. Every line is a record of `:` followed by an even number of hex digits (at least 10 digits),
+  with a matching length byte and checksum and at most 57 data bytes (16 or 32 bytes per record are fine); blank or
+  comment lines are not allowed, and the file must end with an end-of-file record.
+
+The check works also while a software install is in progress; it is refused (409) only while the disks are being
+formatted. It is not audit-logged.
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- The check has finished and passed: [`install_fw`](#getSystemUpgradeInstallFw) may be called. Empty body.
+
+</ResponseCode>
+<ResponseCode code="201" title="Created">
+
+- The image was uploaded and not yet checked: the check has just been started. Poll again. Empty body.
+
+</ResponseCode>
+<ResponseCode code="202" title="Accepted">
+
+- The check is still running. Poll again. Empty body.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- No image is ready: nothing was uploaded, or the last upload failed or was refused after the previous image had
+  been discarded.
+- EPA build.
+- The path is not exactly `/api/system/upgrade/check_fw` (trailing `/`, query string).
+
+</ResponseCode>
+<ResponseCode code="406" title="Operation failed">
+
+- The check failed: bad format (for example a malformed Intel HEX record), a signature that does not verify with the
+  publisher key of the running firmware, a footer that does not match the running firmware, or a lower version
+  (no downgrade).
+- Repeated on every call until the next upload.
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- The disks are being formatted.
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="500" title="Internal server error">
+
+- The check task could not be started (out of memory). The image stays; the next call tries again.
+
+</ResponseCode>
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (no token, initialised device) → 403 (scope) → 409 (disk format) → 404 (sub-path, EPA) → state: 404 (no image)
+/ 201 / 202 / 200 / 406 / 500.
+
+</details>
+
+:::note Changed in 1.3
+- 1.3.1: Intel HEX records are checked strictly (a malformed record, a blank line or a missing end-of-file record
+  fails the check).
+- 1.3.1: refused with 409 while the disks are being formatted.
+- A check that cannot be started answers 500 (and is retried by the next call).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+
+The check itself is not audit-logged.
+
+## Install the checked firmware
+
+<Endpoint method="GET" path="/api/system/upgrade/install_fw" operationId="getSystemUpgradeInstallFw" />
+
+Installs the image that passed [`check_fw`](#getSystemUpgradeCheckFw): the device replies 200 with
+`Connection: close`, writes the audit entry and about 2 s later restarts into the bootloader, which installs the new
+firmware and starts it. The image must have passed the check for the current upload; otherwise the call is refused
+with 409.
+
+From the reply on, the device is busy with the install: the uploads and every other endpoint that checks for a
+software install answer 409 until the restart. After the restart all tokens are invalid,
+[`GET /api/system/status`](../../version-and-status.mdx#getSystemStatus) reports `"fw_upgrade": true` until the
+next reboot, and [`GET /api/system/version`](../../version-and-status.mdx#getSystemVersion) shows the new version.
+Like every restart requested through the API, the install clears the bootloader reset counter first (see
+[Reboot](../../reboot.mdx#getSystemReboot)).
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization | String | Bearer JWT\_TOKEN with the scope `system:upgrade` or `system:config`. Required on an initialised device; not needed on a device that is not initialised (an invalid token is still rejected with 401). |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- Install accepted. Empty body, `Connection: close`. The device restarts into the bootloader about 2 s later; no
+  further requests are served until it has booted the new firmware.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- The device is initialised and no token was sent.
+- A token was sent and it is invalid or expired. The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:upgrade` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- EPA build.
+- The path is not exactly `/api/system/upgrade/install_fw` (trailing `/`, query string).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- No image has passed the check: nothing uploaded, uploaded but not checked, check still running, or check failed.
+- A software install is already in progress (`install_fw`, `install_ui`, `usbmode`).
+- The disks are being formatted (not audit-logged).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+401 (no token, initialised device) → 403 (scope) → 409 (disk format) → 404 (sub-path, EPA) → 409 (no checked image)
+→ 409 (install in progress) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- No checked image is answered 409 (1.2.2: 406).
+- 1.3.1: refused with 409 while the disks are being formatted.
+- 1.3.1: the restart clears the bootloader reset counter.
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:upgrade` |
+| LOG_TYPE_UPGRADE | LOG_RESULT_ERROR | 409 (no checked image, install in progress) |
+| LOG_TYPE_UPGRADE | LOG_RESULT_OK | 200 |
+
+The subject is the token `sub`; it is empty when the call was made without a token on a device that is not
+initialised.

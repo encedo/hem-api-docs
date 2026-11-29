@@ -1,0 +1,101 @@
+---
+title: "Shutdown"
+description: "Stops the device's USB link and the server task that handled the request; the device has to be power-cycled to be used again."
+---
+
+<Roles user master ext />
+
+<Scope main="system:shutdown" alt="system:config" />
+
+The token must carry exactly the scope `system:shutdown` or `system:config` (any role). Unlike [Reboot](reboot.mdx), a
+valid token is required also on a device that is not initialised.
+
+## Shut down the device
+
+<Endpoint method="GET" path="/api/system/shutdown" operationId="getSystemShutdown" />
+
+Stops the device's services. The device replies 200 with `Connection: close`, writes the audit entry and about
+2 s later stops its USB device (the host loses the USB network link to it) and ends the server task that handled the
+request. The device is not powered off: it has to be power-cycled (unplugged and plugged in again, or its power
+switched off and on) to be used again. After the power-up it boots normally; all previously issued tokens are
+invalid.
+
+Use it to take the device out of service in a controlled way, for example before it is unplugged. To restart the
+device without a power cycle, use [Reboot](reboot.mdx#getSystemReboot) instead. The endpoint works over plain
+HTTP and in both builds (PPA and EPA).
+
+:::warning
+There is no API way back: after a shutdown the device cannot be used until it is power-cycled. On a remotely
+installed device, make sure someone can power-cycle it.
+:::
+
+#### Headers
+
+| Name | Type | Description |
+|---|---|---|
+| Authorization<Req /> | String | Bearer JWT\_TOKEN with the scope `system:shutdown` or `system:config`. Required in every device state. |
+
+#### Response status code
+
+<ResponseCodes>
+<ResponseCode code="200" title="Operation successful">
+
+- Empty body, `Connection: close`. About 2 s later the USB device is stopped.
+
+</ResponseCode>
+<ResponseCode code="400" title="Malformed request headers">
+
+- The request has a folded (continuation) header line, or an `Origin` header longer than 256 characters. The
+  connection is closed.
+
+</ResponseCode>
+<ResponseCode code="401" title="Missing or invalid JWT_TOKEN">
+
+- No token was sent (in any device state).
+- A token was sent and it is invalid or expired.
+- The connection is closed.
+
+</ResponseCode>
+<ResponseCode code="403" title="Incorrect access scope">
+
+- The token carries neither `system:shutdown` nor `system:config` (exact match).
+- Audit-logged as `LOG_TYPE_FAILED_SCOPE_CHECK`.
+
+</ResponseCode>
+<ResponseCode code="404" title="Not found">
+
+- A query string or any suffix was added to the path (exact route).
+
+</ResponseCode>
+<ResponseCode code="409" title="Incorrect internal state">
+
+- A software install is in progress, or (PPA) the disks are being formatted. Checked before the token and the
+  scope (an invalid token that was sent still gets 401 first).
+
+</ResponseCode>
+<ResponseCode code="412" common />
+<ResponseCode code="414" common />
+<ResponseCode code="501" common />
+<ResponseCode code="503" common />
+</ResponseCodes>
+
+<details>
+<summary>Check order</summary>
+
+409 (software install / disk format) → 401 (no token) → 403 (scope) → 200.
+
+</details>
+
+:::note Changed in 1.3
+- The scope must match one of the two values exactly (1.2.2 accepted a prefix).
+- 1.3.1: also refused with 409 while the disks are formatted (before only during a software install).
+:::
+
+#### Log entries
+
+| Event | Result | Source |
+|---|---|---|
+| LOG_TYPE_FAILED_SCOPE_CHECK | LOG_RESULT_FAILED | 403; data `system:shutdown` |
+| LOG_TYPE_SHUTDOWN | LOG_RESULT_OK | 200 |
+
+The subject is the token `sub`.
